@@ -1,211 +1,273 @@
 # print-to-any
 
-Follow-me printing for Windows estates. One print queue on every PC instead
-of fifty. Users print to **Print Anywhere**, then release the job from a PWA at
-whichever printer they are standing next to.
+**Follow-me printing for Windows estates.** One print queue on every PC instead of
+fifty. People print to a single queue called *Print Anywhere*, walk to any printer,
+scan the QR sticker on it, and their document comes out.
 
-Design rationale and the measurements behind it: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+No per-printer queues on client machines. No custom print driver. No print server
+shares. No rasteriser.
 
-> **Status: working, not yet in production.** Capture, release, page-setup
-> fidelity, the QR flow and the security boundaries have all been verified against
-> real hardware — see [Verified](#verified). What has *not* been exercised is Entra
-> sign-in against a live tenant, and nothing has run at more than one concurrent
-> user. Treat it as a solid starting point rather than a finished product, and read
-> [Not yet verified](#not-yet-verified) before deploying it to people.
+---
+
+## Contents
+
+- [Features](#features)
+- [How it works](#how-it-works)
+- [Requirements](#requirements)
+- [Quick start](#quick-start)
+- [Entra app registration](#entra-app-registration)
+- [Adding printers](#adding-printers)
+- [QR stickers](#qr-stickers)
+- [Deploying the agent](#deploying-the-agent)
+- [Publishing to the internet](#publishing-to-the-internet)
+- [Configuration reference](#configuration-reference)
+- [Security model](#security-model)
+- [Operations](#operations)
+- [Troubleshooting](#troubleshooting)
+- [Project status](#project-status)
+- [Licence](#licence)
+
+---
+
+## Features
+
+**For people printing**
+
+- Print from any application to one queue, then choose the printer afterwards.
+- Scan the QR sticker on a printer, sign in with your work account, tap once.
+- Works from a phone on mobile data as well as from a desk.
+- Installs as a phone or desktop app (PWA) — no app store, no install required.
+- Nothing prints until you are standing at the device, so documents never sit
+  forgotten in an output tray.
+- Page setup is preserved: orientation, paper size, duplex, colour and copies all
+  come out as they were set.
+
+**For administrators**
+
+- One Intune app for the whole estate, x64 and ARM64 in a single package.
+- Printers are managed on the server only; clients never see them.
+- QR stickers generated automatically, printable as a sheet or one at a time.
+- Friendly per-printer labels — *"2F — Finance, by the kitchen"* — independent of
+  the Windows queue name.
+- Live printer status: ready, offline, paused, out of paper, door open, toner low.
+- Held jobs are deleted automatically after a configurable period.
+- One `config.json` and one setup script for the entire deployment.
+
+**Technical**
+
+- **No custom print driver.** Uses the inbox *Microsoft XPS Document Writer*, so
+  there is no driver package, EV certificate or attestation signing.
+- **No printer sharing.** Nothing depends on the print spooler accepting remote
+  connections, so it works under PrintNightmare hardening
+  (`RegisterSpoolerRemoteRpcEndPoint = 2`).
+- **No rasteriser and no Ghostscript.** Each printer's own driver renders the job,
+  so devices that understand neither PostScript nor PDF still print correctly.
+- **Documents never touch client disk.** The agent reads the spooled job straight
+  from the Windows spooler and uploads it.
+- **Works offline.** Jobs printed away from the network wait in the local queue
+  and upload when the machine reconnects.
+
+---
 
 ## How it works
 
 ```
-Client PC  ── Intune Win32 app, install context System
-  "Print Anywhere"          local queue, paused, inbox driver, A4 default
-  PrintToAny.Agent          LocalSystem service
-      reads spool bytes + DEVMODE straight from the spooler
-      POST /api/jobs  ──────────────────┐   (outbound HTTPS only)
-                                        │
-Print server ── PrintToAny.Server       ▼
-  API + PWA + SQLite in one process
-  ~50 physical printer queues, installed locally, never shared
-      on release: StartDocPrinter(datatype XPS2GDI, captured DEVMODE)
-          └─ Windows spooler → that printer's own driver → PCL/PS → TCP 9100
+Client PC                                    one Intune app, installed as SYSTEM
+  ┌──────────────────────────────────────┐
+  │ "Print Anywhere"  local queue, paused│   nothing prints here; jobs are held
+  │ PrintToAny.Agent  LocalSystem service│
+  │     reads spooled bytes + page setup │
+  │     uploads over HTTPS ──────────────┼──┐   outbound only
+  └──────────────────────────────────────┘  │
+                                            ▼
+Print server                          ┌───────────────────────────────────┐
+                                      │ PrintToAny.Server                 │
+  ~50 printer queues, local only      │   API + web app + SQLite          │
+  (the only machine with vendor       │   holds jobs until released       │
+   drivers installed)                 └───────────────────────────────────┘
+                                            ▲
+                                            │  scan sticker, sign in, tap
+                                      ┌─────┴─────┐
+                                      │ phone or  │
+                                      │  desktop  │
+                                      └───────────┘
 ```
 
-Three properties worth knowing, because they are what make it simple:
+On release the server hands the job to the chosen Windows queue, and that
+printer's own driver renders it and sends it to the device. That single decision
+is why no format conversion is needed anywhere in the system.
 
-- **No custom print driver.** The capture queue uses the inbox
-  `Microsoft XPS Document Writer v4`, so there is no driver package, no
-  `pnputil`, no EV certificate and no attestation signing.
-- **No printer sharing.** Blocked estate-wide by the PrintNightmare GPO
-  (`RegisterSpoolerRemoteRpcEndPoint = 2`), so capture is local per PC and the
-  agent uploads over HTTPS. No spooler RPC is exposed on any host.
-- **No rasteriser.** Release re-injects the XPS payload as `XPS2GDI` and the
-  destination printer's own driver renders it. That is why a host-based device
-  that speaks neither PostScript nor PDF works — see decision 3.
+Full design rationale and the measurements behind each decision:
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-## Finding the right printer: QR stickers
+---
 
-Each printer gets a sticker carrying `https://<host>/p/<code>`. Scan it with the
-phone camera, sign in once, tap once. This is the primary way users pick a
-printer — the list at `/` is the fallback.
+## Requirements
 
-Stickers rather than a location list because **much of the fleet has no Location
-field set**, and maintaining one by hand across fifty devices and several floors
-would rot immediately. The sticker carries the identity instead.
+### Print server
 
-```
-[sticker on printer]  ──scan──▶  /p/PTX6HP
-                                    │ not signed in?
-                                    ▼
-                              Entra SSO ──returns to──▶ /p/PTX6HP
-                                    │
-                              "1 document waiting"  ──tap──▶ printed here
-```
-
-Print the sheet from **`/stickers.html`** (admins only — `AdminSamAccounts`).
-Codes are issued automatically for every installed printer at startup, and
-existing codes are never reissued, so stickers already on walls keep working.
-
-Details that matter in practice:
-
-- **The code is not a secret.** The sticker is physically stuck to a printer
-  where anyone can photograph it. It grants nothing alone: the scanner still
-  signs in with Entra and still only ever sees their own jobs. Codes are random
-  rather than sequential only so one sticker cannot enumerate the estate.
-- **The code is printed as text too**, in a 6-character alphabet with no `0/O`,
-  `1/I/L` or `U`. Cameras fail; people type it or read it out to IT. Lower case
-  and hyphens are accepted.
-- **One tap, not automatic.** `AutoReleaseOnScan` exists but defaults off: a scan
-  is easy to trigger by accident or at the wrong device, and printing everything
-  unprompted can leave a confidential document in someone else's tray — the exact
-  thing pull printing exists to prevent.
-- Scanning a printer that has been uninstalled returns a clear message quoting
-  the code, so IT can find the sticker.
-
-## Layout
-
-```powershell
-dotnet build PrintToAny.sln              # all three projects
-.\deploy\Build-AgentPackage.ps1          # agent package, x64 + ARM64, key embedded
-```
-
-| Path | What |
+| | |
 |---|---|
-| `PrintToAny.sln` | All three projects. |
-| [src/PtaSpool/PtaSpool.cs](src/PtaSpool/PtaSpool.cs) | Spooler interop. Its own project, referenced by both agent and server, so capture and release cannot drift apart. Also loaded by the spike via `Add-Type`, which is why it stays free of modern C# syntax. |
-| [tools/IppClient.psm1](tools/IppClient.psm1) | IPP client. Used for probing printer capability and live status, not as a transport. |
-| [agent/PrintToAny.Agent/](agent/PrintToAny.Agent/) | Capture agent, .NET 8 Windows service. |
-| [server/PrintToAny.Server/](server/PrintToAny.Server/) | API + release + PWA + SQLite, one process. |
-| [deploy/](deploy/) | Build and Intune install scripts. |
-| [tools/Spike-CaptureReinject.ps1](tools/Spike-CaptureReinject.ps1) | Diagnostic harness. Proves capture/re-inject against real hardware. |
+| **OS** | **Windows Server 2022 or 2025.** Not Windows 10 (out of support). Windows 11 works but Windows Protected Print Mode disables third-party print drivers, and this server needs them — it does the rendering. |
+| **CPU** | 4 vCPU. Rendering is CPU-bound and roughly single-threaded per job, so cores buy concurrency. |
+| **RAM** | 8 GB minimum, 16 GB comfortable. Each release is buffered in memory, and the upload limit defaults to 200 MB. |
+| **Disk** | 100 GB. Held jobs are full spool files and expire on a TTL. |
+| **Network** | Static IP, and **routable to every printer subnet**. With printers spread across floors and VLANs this is the constraint most likely to bite. |
+| **Certificate** | Agents connect over HTTPS. Internal CA or ACME. |
+| **Drivers** | Every printer model's vendor driver must be installed here. This is the only machine that needs them. |
 
-## Setting it up
+Domain join is not required — identity matching is a claim comparison — but is
+recommended for patching and management.
 
-Everything that differs between deployments lives in **one file**: `config.json`
-at the repo root. Copy `config.sample.json` over it, or just run the setup script
-and it will create it for you.
+The server is a single point of failure for printing. Held jobs are ephemeral
+(TTL, default 8 hours), so losing it means people reprint rather than lose work; a
+nightly snapshot is sufficient.
+
+### Client PCs
+
+Windows 10 or 11, x64 or ARM64. Nothing else — no runtime, no vendor drivers, no
+printer queues.
+
+### Identity
+
+Microsoft Entra ID with **directory-synced accounts**. Cloud-only accounts have no
+on-premises account name and cannot be matched to a print job.
+
+---
+
+## Quick start
 
 ```powershell
-git clone <repo> C:\print-to-any
+git clone https://github.com/alee-ibrahim/print-to-any C:\print-to-any
 cd C:\print-to-any
-
-.\Setup-Server.cmd          # double-click also works - it self-elevates
+.\Setup-Server.cmd
 ```
 
-First run creates `config.json` and stops so you can fill it in. Run it again and
-it does the lot: generates the agent API key, publishes the server, creates the
-printer queues if `deploy\printers.csv` exists, writes the secrets file and locks
-its ACLs, registers and starts the service, and builds the client agent package.
+Double-clicking `Setup-Server.cmd` works too — it requests administrator rights
+itself.
 
-It is safe to re-run — every step is idempotent.
+The first run creates `config.json` and stops so you can fill it in. Run it again
+and it does everything else:
 
-You still need the Entra app registration first, because the server refuses to
-start in Production without it.
+1. generates the agent API key and saves it back to `config.json`
+2. publishes the server
+3. creates the printer queues, if `deploy\printers.csv` exists
+4. writes the secrets file and locks its permissions
+5. registers and starts the Windows service
+6. builds the client agent package with the key already embedded
 
-### 1. Entra app registration
+Every step is idempotent, so re-run it whenever you change configuration.
 
-Web app (not SPA — the server runs the OIDC code flow and issues a cookie).
+---
 
-- Redirect URI: `https://<host>/signin-oidc`
-- Front-channel logout: `https://<host>/signout-callback-oidc`
-- **API permissions → Microsoft Graph → delegated → `User.Read`** (new
-  registrations already have it — confirm it is there and granted)
+## Entra app registration
 
-### Identity mapping: why `User.Read` and not an optional claim
+Create an app registration before running setup — the server refuses to start
+without one.
 
-The spooler records the submitter as a bare sAMAccountName (`asmith`), and that
-has to be matched to the signed-in user. **There is no
-`onpremisessamaccountname` optional claim in Entra** — the
+| Setting | Value |
+|---|---|
+| Platform | **Web** (not SPA — the server runs the OIDC flow and issues a cookie) |
+| Redirect URI | `https://your-host/signin-oidc` |
+| Front-channel logout | `https://your-host/signout-callback-oidc` |
+| API permission | **Microsoft Graph → Delegated → `User.Read`**, granted |
+| Client secret | Create one; put it in `config.json` |
+
+### Why `User.Read`
+
+The Windows spooler records who submitted a job as a bare account name such as
+`asmith`. To show someone their own jobs, that has to be matched to the signed-in
+user.
+
+**Entra has no `onpremisessamaccountname` optional claim** — the
 [optional claims reference](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference)
-lists only `onprem_sid` for on-premises data. Emitting the account name in a JWT
-needs a claims mapping policy created through Graph or PowerShell, plus
-`acceptMappedClaims` or a custom signing key.
+lists only `onprem_sid` for on-premises data. Putting the account name in a token
+requires a claims mapping policy, `acceptMappedClaims` and possibly a custom
+signing key.
 
-So the server resolves it itself, trying three routes in order — all
-portal-configurable:
+So the server resolves it, trying three routes in order:
 
-| # | Route | Setup |
-|---|---|---|
-| 1 | An existing claim | Nothing. Only fires if you *have* configured a mapping policy. |
-| 2 | **Graph `/me?$select=onPremisesSamAccountName`** | `User.Read` delegated. **Recommended.** One call per sign-in, then cached in the auth cookie. |
-| 3 | `onprem_sid` optional claim, translated against the domain | Add the `onprem_sid` optional claim; server must be domain-joined and able to reach a DC. |
+| Route | What it needs |
+|---|---|
+| An existing claim | Nothing. Used if you have configured a mapping policy. |
+| **Microsoft Graph `/me`** | `User.Read`. **Recommended.** One call per sign-in, then cached in the session. |
+| `onprem_sid`, translated against the domain | The `onprem_sid` optional claim, and a domain-joined server. |
 
-Deriving it from the UPN prefix is deliberately **not** attempted unless you set
-`AllowUpnPrefixFallback`. Where the prefix differs from sAMAccountName it resolves
-to the wrong person, silently — someone would see and be able to print another
-person's documents.
+If none succeed the person signs in normally but sees an explanation instead of a
+job list. It never guesses.
 
-If none of the routes work the user signs in fine but sees an explanatory message
-instead of a job list. It fails closed rather than guessing.
+---
 
-**Cloud-only accounts have no `onPremisesSamAccountName` at all**, so they can
-never be matched to a spooled job. Everyone who prints must be a synced account.
+## Adding printers
 
-### 2. Server
-
-Runs **on the print server**, because release calls the local Windows spooler.
-Install the ~50 physical printers as ordinary local queues; do not share them.
-
-Add your own account to the admin list so you can reach the sticker sheet:
-
-```jsonc
-"PrintToAny": { "AdminSamAccounts": [ "asmith" ] }
-```
-
-Setting the **Location** field on each queue is optional. It only groups the
-fallback picker at `/`; the QR flow does not depend on it, which is the point —
-much of the fleet has no Location set. If you do want it, the devices already
-report the string over IPP:
+Printers are ordinary Windows print queues on the print server. Install the vendor
+driver, then create the queues from a CSV:
 
 ```powershell
-Import-Module .\tools\IppClient.psm1
-(Get-IppPrinterAttributes -Url http://10.0.20.15:631/ipp/print).Attributes['printer-location']
+cd C:\print-to-any\deploy
+.\Add-PhysicalPrinters.ps1 -ListDrivers                    # exact driver names
+.\Add-PhysicalPrinters.ps1 -Path .\printers.csv -WhatIf    # dry run
+.\Add-PhysicalPrinters.ps1 -Path .\printers.csv
 ```
 
-Publish it, then let `Install-Server.ps1` handle the secrets — do **not** put them
-in `appsettings.json`, which ships inside the publish folder. See
-[Secrets](#secrets--the-complete-list) and
-[Deploying to the server](#deploying-to-the-server).
+`printers.csv` — see [deploy/printers.sample.csv](deploy/printers.sample.csv):
+
+```csv
+Name,Address,Driver,Location
+2F-FIN-BRO-L3551CDW,prn-2f-fin.example.org,Brother DCP-L3551CDW series,2F - Finance
+```
+
+Use DNS names rather than IP addresses unless every printer has a DHCP
+reservation. The script creates the port, creates the queue, sets A4 as the
+default and never shares it.
+
+New queues are picked up automatically and issued a QR code.
+
+---
+
+## QR stickers
+
+Each printer gets a sticker carrying `https://your-host/p/CODE`. Scan it, sign in
+once, tap once.
+
+Stickers rather than a printer list because the Windows *Location* field is
+usually unset across a real estate, and maintaining one by hand rots immediately.
+
+**Manage printers** at `https://your-host/admin.html` (administrators only):
+
+- **Set the label.** This is what someone reads after scanning, so describe a
+  place — *"2F — Finance, by the kitchen"* — not a model number. Default labels
+  are the queue name, which means nothing in a corridor.
+- **Print one sticker** to replace a damaged label, or the whole sheet from
+  `https://your-host/stickers.html`.
+- **Issue a new code** if a sticker is damaged or moved. The old code stops
+  working immediately, so replace the label before anyone tries to print.
+- **Remove** printers that have been decommissioned.
+
+Practical notes:
+
+- Set `publicBaseUrl` **before printing any stickers.** It is baked into every QR
+  code, and getting it wrong is only discovered after they are on the wall. The
+  admin pages warn until it is set.
+- The code is printed as text as well as in the QR, using an alphabet with no
+  `0/O`, `1/I/L` or `U`. Cameras fail; people type it or read it out. Lower case
+  and hyphens are accepted.
+- The code is **not a secret** — the sticker is on a printer where anyone can
+  photograph it. It grants nothing on its own.
+
+---
+
+## Deploying the agent
+
+`Setup-Server.ps1` builds the package into `dist\agent`. To rebuild it alone:
 
 ```powershell
-dotnet publish server\PrintToAny.Server -c Release -o .\publish
+.\deploy\Build-AgentPackage.ps1          # -Zip for a single file
 ```
 
-The server refuses to start in Production without Entra configured.
-
-### 3. Agent
-
-`Setup-Server.ps1` already built this into `dist\agent`. To rebuild it alone:
-
-```powershell
-.\deploy\Build-AgentPackage.ps1          # add -Zip to get a single file to hand around
-```
-
-**`dist\agent` contains the API key** in `agent-config.json`. Treat the folder as
-a credential — `dist/` is gitignored for that reason.
-
-Two ways to deploy it:
-
-**Pilot / manual** — copy the folder to the PC and double-click
-`Install-Agent.cmd`. It self-elevates and reads the bundled config.
+**Pilot or manual** — copy the folder to a PC and double-click
+`Install-Agent.cmd`. It requests administrator rights and reads its own
+configuration.
 
 **Intune** — Win32 app, install context **System**:
 
@@ -217,146 +279,35 @@ Uninstall : %windir%\sysnative\WindowsPowerShell\v1.0\powershell.exe -NoProfile 
 Detection : registry  HKLM\SOFTWARE\PrintToAny  value AgentVersion  exists
 ```
 
-Note there is **no `-ApiKey` on the command line**. The installer reads
-`agent-config.json` beside it, so the key stays out of process listings and out of
-Intune's own logs. Passing it explicitly still works for automation.
+One package covers x64 and ARM64; the installer picks the right binary, so
+Snapdragon laptops get a native build. Use the 64-bit PowerShell path shown above
+— Intune sometimes invokes the 32-bit host, in which the printer cmdlets misbehave.
 
-One package covers x64 and ARM64 — `Install-Agent.ps1` picks by `OSArchitecture`,
-so Snapdragon laptops get a native build rather than Prism emulation. Pin the
-64-bit PowerShell host; Intune sometimes uses the 32-bit one, in which the printer
-cmdlets misbehave, and the installer refuses rather than half-configuring.
+> `dist\agent` contains the API key in `agent-config.json`. Treat the folder as a
+> credential. `dist/` is excluded from source control.
 
-## What is reachable without signing in
+---
 
-Measured, not assumed. Everything else redirects (302) to Entra.
+## Publishing to the internet
 
-| Path | Anonymous | Why |
-|---|---|---|
-| `/`, `/index.html` | 200 | App shell. Contains no data — it calls `/api/me`, gets `authenticated:false`, and renders a Sign in button. |
-| `/manifest.json`, `/sw.js`, `/icon.svg` | 200 | Required for the PWA to install. |
-| `/p/{code}` | 200 | Must be, or scanning a sticker while signed out would dead-end instead of prompting sign-in. Serves the same shell; the printer and job data behind it require auth. |
-| `/api/me` | 200 | Returns only `authenticated:false` and where to sign in. |
-| `/healthz` | 200 | So the tunnel and monitoring can probe it. |
-| `/api/jobs` | key | Agent upload. Bearer key, fixed-time compared. Block this at the tunnel edge. |
-| **everything else** | **302** | `/api/my/jobs`, `/api/scan/*`, `/api/printers`, `/api/admin/*`, `/admin.html`, `/stickers.html` |
-
-**The admin pages are not static files.** They live in `private/` rather than
-`wwwroot/`, outside the reach of the static-file middleware, and are served by an
-endpoint that checks the caller is an administrator. A signed-in non-admin gets
-**404, not 403** — no point advertising that the page exists. Publishing the admin
-UI to anyone who can reach the tunnel would be careless even though its data
-endpoints are gated.
-
-## Deploying to the server
-
-Two things go to the print server. The agent payload goes to Intune, not here.
-
-```powershell
-# On your build machine
-dotnet publish server\PrintToAny.Server -c Release -o .\publish
-```
-
-Copy to the server:
-
-| From | To | What |
-|---|---|---|
-| `.\publish\` | `C:\PrintToAny\` | The application |
-| `.\deploy\` | `C:\PrintToAny\deploy\` | Setup scripts |
-
-Then, on the server, elevated, in order:
-
-```powershell
-# 1. Install every vendor print driver you need, then create the queues.
-#    The server is the ONLY machine that needs vendor drivers - it does the
-#    rendering. Clients only ever use the inbox capture driver.
-cd C:\PrintToAny\deploy
-.\Add-PhysicalPrinters.ps1 -ListDrivers            # exact driver names
-.\Add-PhysicalPrinters.ps1 -Path .\printers.csv -WhatIf
-.\Add-PhysicalPrinters.ps1 -Path .\printers.csv
-
-# 2. Secrets, ACLs, Windows service. Prints the agent key once - keep it.
-.\Install-Server.ps1 -PublishPath C:\PrintToAny `
-    -PublicBaseUrl https://print.example.org `
-    -TenantId <guid> -ClientId <guid> -ClientSecret '<secret>' `
-    -AdminSamAccounts asmith -BehindReverseProxy
-```
-
-The server refuses to start in Production without Entra configured, so do the app
-registration first, including the ``User.Read`` delegated Graph permission.
-
-Nothing else needs installing: no IIS, no SQL Server, no .NET runtime if you
-publish self-contained. `Install-Server.ps1` registers the service as LocalSystem,
-which it must be to drive the local print queues.
-
-## Secrets — the complete list
-
-There are exactly **two** secrets in the whole system.
-
-| Secret | Where it lives | Protection |
-|---|---|---|
-| **`PrintToAny:AgentApiKey`** | Server: `C:\ProgramData\PrintToAny\server.json`<br>Agent: `C:\ProgramData\PrintToAny\agent.json` | Both directories ACLed to SYSTEM + Administrators, inheritance broken |
-| **`AzureAd:ClientSecret`** | Server: same `server.json` | Same |
-
-Nothing else is secret. SQLite has no password, and `TenantId` / `ClientId` are
-identifiers rather than credentials. The QR codes are not secrets either — they
-are stuck to printers in public.
-
-**Secrets are not in `appsettings.json`.** That file ships inside the publish
-folder and is readable by anyone who can read the application directory, so it
-stays blank. Precedence is `appsettings.json` → `server.json` (ACLed, in
-ProgramData) → environment variables, so a service definition can override
-without touching disk.
-
-`Install-Server.ps1` writes `server.json`, applies the ACLs, verifies no
-Users/Everyone/Authenticated ACE survived, and generates the agent key if you do
-not supply one — printing it once so you can pass it to `Install-Agent.ps1`.
-
-```powershell
-.\deploy\Install-Server.ps1 -PublishPath C:\PrintToAny `
-    -PublicBaseUrl https://print.example.org `
-    -TenantId <guid> -ClientId <guid> -ClientSecret '<secret>' `
-    -AdminSamAccounts asmith -BehindReverseProxy
-```
-
-Worth doing later: replace the Entra client secret with a **certificate**
-credential in the machine store (non-exportable). Microsoft.Identity.Web supports
-it, and it removes the one secret that otherwise needs rotating on a schedule.
-
-## Exposing it to the internet (Cloudflare Tunnel)
-
-So users on mobile data can release jobs. Three config changes:
+So people on mobile data can release jobs. Set two values in `config.json`:
 
 ```jsonc
-"PrintToAny": {
-  "PublicBaseUrl": "https://print.example.org",   // baked into every QR sticker
-  "BehindReverseProxy": true                        // trust X-Forwarded-Proto
-}
+"publicBaseUrl": "https://print.example.org",
+"behindReverseProxy": true
 ```
 
-- **`PublicBaseUrl` must be set before printing any stickers.** Without it the URL
-  comes from the incoming request, so printing from the server console encodes
-  `http://localhost:5199` into all of them — discovered only after they are on
-  fifty printers. The admin pages refuse to be helpful about it and show a warning.
-- **`BehindReverseProxy`** makes the app trust `X-Forwarded-Proto`. Without it the
-  app thinks the request was plain HTTP: the Secure auth cookie is never sent, and
-  `UseHttpsRedirection` loops. Only loopback is trusted as a proxy, which is where
-  `cloudflared` connects from.
-- Add the public callback to the Entra app registration:
-  `https://print.example.org/signin-oidc`.
+`behindReverseProxy` makes the app trust `X-Forwarded-Proto`. Without it the
+sign-in cookie is never sent and HTTPS redirection loops.
 
-### Do not expose the agent upload path
+### Block the agent upload path at the edge
 
 ```yaml
 # cloudflared config.yml
-tunnel: <tunnel-id>
-credentials-file: C:\Users\<svc>\.cloudflared\<tunnel-id>.json
 ingress:
-  # Agents must NOT be reachable from the internet. Blocked at the edge, before
-  # the tunnel: documents never traverse Cloudflare, and a leaked agent key -
-  # which sits on every laptop - cannot be used from outside the building.
   - hostname: print.example.org
     path: ^/api/jobs
-    service: http_status:404
+    service: http_status:404      # agents must not be reachable from the internet
 
   - hostname: print.example.org
     service: http://localhost:5199
@@ -364,127 +315,190 @@ ingress:
   - service: http_status:404
 ```
 
-Agents then point at the **internal** address, users at the public one. The
-consequence is deliberate and worth stating plainly: a laptop on mobile data
-cannot *upload* a new job, but it can still *release* one already uploaded. Jobs
-print-captured off-network simply wait in the local paused queue until the machine
-is back on the network — which is exactly what the paused-queue-as-retry-buffer
-design already does.
+Two reasons. The agent key is present on **every client machine**, so exposing the
+endpoint means one leaked key lets anyone on the internet submit print jobs. And
+Cloudflare terminates TLS, so every uploaded document would be decrypted at its
+edge.
 
-If you decide capture-from-anywhere is worth more than keeping documents off
-Cloudflare's edge, drop that first ingress rule. That is a policy call, not a
-technical one: Cloudflare terminates TLS, so every document would be decrypted at
-their edge in transit.
+Agents therefore use `internalServerUrl`; people use `publicBaseUrl`. A laptop on
+mobile data cannot upload a *new* job, but can release one already uploaded — jobs
+captured off-network wait in the local queue until the machine is back on the
+network.
 
-Worth adding at the Cloudflare side regardless: rate limiting on `/p/*` and
-`/api/*`, and optionally Cloudflare Access as a second gate in front of Entra.
+Also worth adding at the edge: rate limiting on `/p/*` and `/api/*`.
 
-## Performance note
+---
 
-`Win32_Printer` enumeration is **slow** — measured at ~6.4 seconds on a server
-with one unreachable printer, because WMI probes each device. Called per request
-that made `/api/printers` take 6s and `/api/admin/printers` 12s, while the PWA
-polls every 10 seconds.
+## Configuration reference
 
-The printer list is therefore cached and refreshed on a background timer
-(`PrinterRefreshSeconds`, default 20), so no user request ever waits on WMI:
+One file, `config.json`, at the repository root. Copy from
+[config.sample.json](config.sample.json).
 
-| endpoint | per request, uncached | cached |
+| Key | Default | Purpose |
 |---|---|---|
-| `/api/printers` | 6,366 ms | **15 ms** |
-| `/api/scan/{code}` | 6,336 ms | **31 ms** |
-| `/api/admin/printers` | 12,543 ms | **12 ms** |
+| `publicBaseUrl` | — | Address people reach. **Baked into every QR sticker.** |
+| `internalServerUrl` | — | Address agents reach. Usually differs from the above. |
+| `entra.tenantId` | — | App registration. |
+| `entra.clientId` | — | App registration. |
+| `entra.clientSecret` | — | App registration. |
+| `adminSamAccounts` | `[]` | Who may manage printers and print stickers. Empty means nobody. |
+| `agentApiKey` | generated | Shared by server and agents. Created on first setup. |
+| `behindReverseProxy` | `true` | Trust `X-Forwarded-Proto` behind a tunnel or proxy. |
+| `jobTtlHours` | `8` | Unreleased jobs are deleted after this long. |
+| `queueName` | `Print Anywhere` | What people see in the print dialog. |
+| `installDir` | `C:\PrintToAny` | Server application directory. |
+| `dataRoot` | `C:\ProgramData\PrintToAny` | Secrets, held jobs, logs. |
+| `listenUrl` | `http://localhost:5199` | Where the service listens locally. |
 
-If enumeration takes over two seconds the server logs a warning naming the likely
-cause, since an offline queue is usually the reason.
+Server-side settings not usually changed live in
+[appsettings.json](server/PrintToAny.Server/appsettings.json), including
+`maxUploadBytes`, `purgeIntervalMinutes`, `printerRefreshSeconds`,
+`excludedPrinters` and `autoReleaseOnScan`.
 
-## Verified
+**`autoReleaseOnScan`** prints everything the moment a sticker is scanned, with no
+tap. It defaults to off: a scan is easy to trigger by accident or at the wrong
+device, and printing unprompted can leave a confidential document in someone
+else's tray — the thing follow-me printing exists to prevent.
 
-Measured on `WS-0142` against `2F-FIN-BRO-L3551CDW` (a host-based colour Brother
-advertising no PostScript and no PDF — the hardest case in the estate):
+---
 
-- Capture holds a job with no paper produced; spool bytes read back via
-  `OpenPrinter("Print Anywhere, Job N")` + `ReadPrinter`.
-- Payload is a valid XPS OPC package reported as datatype `RAW`.
-- Re-injected as `XPS2GDI`, a real A4-landscape PDF rendered correctly on the
-  Brother — tables, `Faruma` and `MVBoli` Thaana, `Wingdings2` symbols intact.
-- Captured DEVMODE reproduces page setup on release
-  (`landscape, paper=9 (A4)`), against a target whose own default is
-  `portrait, paper=1 (Letter)`.
-- Agent → server upload: multipart, metadata, job store, SQLite, queue drain.
-- Agent key rejects missing and wrong tokens with 401 (fixed-time comparison).
-- Job data directory ACLed to SYSTEM + Administrators, inheritance broken; a
-  non-elevated session is denied even reading the ACL.
-- **Release through the API end to end**, using a paused queue as the target so
-  the job is held and can be inspected: arrived as datatype `XPS2GDI` with
-  `orientation=2`, `paperSize=9`. Page setup survives the full HTTP round trip.
-- **Ownership check.** Signed in as a different account: 0 jobs visible, and
-  releasing someone else's job returns 404 and logs
-  `SECURITY: someoneelse attempted to release job 1 belonging to asmith`.
-- Document deleted from disk on release; orphan sweep clears files with no row.
-- **QR flow end to end**: codes issued per printer, `/p/<code>` serves the app,
-  SVG sticker renders, scan lists only the caller's jobs, one-tap release arrives
-  as `XPS2GDI` with `landscape, paper=9 (A4)`, nothing left on disk.
-- Code normalisation: `ptx-6hp` resolves the same as `PTX6HP`; an unknown code
-  returns 404; a non-admin gets 403 from the sticker endpoints.
-- **Driven in a real browser** (Playwright): sign-in, empty state, sticker sheet
-  with rendered QR images, scan page, offline/paused warning, and "Print all 2
-  documents" → both released to a physical Brother as `XPS2GDI` with landscape
-  and portrait preserved respectively. Zero console errors on every page.
+## Security model
 
-## Printer status: use PrinterState, not PrinterStatus
+### Identity is the boundary
 
-Measured on Windows 11, because this caused two bugs:
+A job is only ever shown to the account the spooler recorded as its submitter.
+Every check fails closed — a mismatch returns *not found*, and is logged. There is
+no fuzzy matching. Deriving the account from the email prefix is available as
+`allowUpnPrefixFallback` but **off by default**, because where the two differ it
+resolves to the wrong person silently.
 
-| Queue | `PrinterStatus` | `PrinterState` | Reality |
-|---|---|---|---|
-| paused | 1 | `0x1` | Paused |
-| offline | 1 | `0x80` | Offline |
-| ready | 3 | `0x0` | Ready |
+### What is reachable without signing in
 
-`PrinterStatus` is `1` ("Other") for both paused and offline, so it cannot tell
-them apart. `Win32_Printer.PrinterState` carries the `PRINTER_STATUS_*` bitmask
-and can — as does `MSFT_Printer.PrinterStatus` in `root/standardcimv2`, which
-reports the same numbers.
+| Path | Anonymous | Why |
+|---|---|---|
+| `/`, static assets | yes | App shell only. Contains no data. |
+| `/p/{code}` | yes | Otherwise scanning a sticker while signed out would dead-end. |
+| `/api/me` | yes | Returns only whether you are signed in. |
+| `/healthz` | yes | Monitoring and tunnel probes. |
+| `/api/jobs` | key | Agent upload. Block at the edge if internet-facing. |
+| everything else | **no** | Redirects to Entra. |
 
-Both the agent's pause enforcement and the server's status column depend on this.
-Note that `Pause()` on an already-paused queue returns 0, so a wrong check fails
-silently rather than loudly.
+The administration pages are **not** static files — they are served only to
+administrators, and a signed-in non-administrator gets *not found* rather than
+*forbidden*.
 
-## Not yet verified
+### Documents
 
-- **Entra sign-in and on-premises account resolution** actually working end to end.
-  Everything user-facing depends on that one claim. The release path above was
-  exercised through the development sign-in stub instead.
-- **Margin fidelity** versus printing direct — needs measuring on paper, not
-  eyeballing.
-- Anything at more than one concurrent user.
+- Never written to disk on client machines. The agent reads them from the spooler
+  and uploads them.
+- On the server, stored under `dataRoot` with permissions restricted to SYSTEM and
+  Administrators, and filenames that reveal nothing.
+- Deleted the moment they are released, and purged on TTL if never released.
+- Orphaned files with no database record are swept at startup.
 
-## Development without a tenant
+### Secrets
 
-`ASPNETCORE_ENVIRONMENT=Development` with no `AzureAd:ClientId` enables
-`/dev/signin?user=<samAccountName>`, which issues the auth cookie for any
-identity you name. The PWA shows a warning banner while it is active.
+Two, neither in source control nor in the application directory:
 
-It is reachable **only** when the environment is Development *and* Entra is
-unconfigured, and Production refuses to start without Entra at all — so it cannot
-be switched on by accident.
+| Secret | Location |
+|---|---|
+| Agent API key | `%ProgramData%\PrintToAny\server.json` and `agent.json` |
+| Entra client secret | `%ProgramData%\PrintToAny\server.json` |
 
-To test release without wasting paper, target a paused queue: the job is held,
-and `Spike-CaptureReinject.ps1 -Action List` shows the datatype and page setup
-that actually arrived.
+Both directories are restricted to SYSTEM and Administrators with inheritance
+broken; setup verifies this and warns if anything else retains access.
 
-## Deferred
+The agent key grants **upload only** — there is no read or release endpoint behind
+it — so a leaked key permits submitting junk jobs, not reading documents.
 
-Pull model only for now: print, open the pinned PWA, release. Web Push
-notifications, encryption at rest, and subnet-based printer filtering are all
-deliberately out of v1 — see the table in the architecture doc.
+Consider replacing the Entra client secret with a certificate in the machine
+store; it removes the only credential that needs rotating.
 
-## Prior art
+---
 
-`PrintJobExtractor.cs` and `PrnPrinter.cs` from
-[FollowMeFree](https://github.com/m1k3mac/FollowMeFree) (MIT) are the origin of
-the paused-queue capture technique. The interop here is adapted from them;
-the rest is not a fork. Defects deliberately not inherited: printed documents
-retained forever in a `Printed` folder, `;`-delimited filenames that corrupt on a
-document named `Budget;2026`, and PIN-only authentication.
+## Operations
+
+### Logs
+
+| | |
+|---|---|
+| Server | Windows Event Log, and `%ProgramData%\PrintToAny\logs` |
+| Agent | Windows Event Log, source `PrintToAnyAgent` |
+| Install scripts | `%ProgramData%\PrintToAny\logs` |
+
+### Upgrading
+
+```powershell
+cd C:\print-to-any
+git pull
+.\Setup-Server.cmd
+```
+
+Configuration and issued QR codes are preserved — codes are never reissued, so
+stickers already on walls keep working. Rebuild and redeploy the agent package
+only if the agent itself changed.
+
+### Uninstalling a client
+
+```powershell
+.\Uninstall-CaptureQueue.ps1
+```
+
+Stops and removes the service, discards held jobs, removes the queue, and deletes
+the data directory including the stored API key.
+
+---
+
+## Troubleshooting
+
+**Someone signs in but sees no jobs, with a message about their account name.**
+The `User.Read` Graph permission is missing or not granted. If the account is
+cloud-only rather than directory-synced, it cannot be matched at all.
+
+**A document prints in the wrong orientation or paper size.** Check the
+destination queue's defaults on the server. Also confirm the application set page
+setup explicitly — some silent-print paths use printer defaults and ignore the
+document.
+
+**A printer is missing from the list.** It must be installed as a local queue on
+the print server, must not be in `excludedPrinters`, and must not be paused,
+offline or session-redirected. The list refreshes on a timer, so allow a few
+seconds.
+
+**Scanning a sticker says the printer is no longer installed.** The queue was
+removed or renamed. The message quotes the code so you can find the sticker; fix
+the queue or remove the entry in the admin page.
+
+**QR codes point at the wrong address.** `publicBaseUrl` was unset or wrong when
+they were printed. Correct it and reprint — the codes themselves stay valid.
+
+**Jobs pile up on a client and never upload.** The machine cannot reach
+`internalServerUrl`. This is expected off-network; they upload on reconnect. If it
+persists, check the Event Log on that machine.
+
+**Nothing is captured at all.** The *Print Anywhere* queue must exist and be
+paused. The agent re-pauses it automatically if something resumes it; if the queue
+is missing, reinstall the agent package.
+
+---
+
+## Project status
+
+Working and verified against real hardware — capture, release, page-setup
+fidelity, the QR flow and the security boundaries all confirmed end to end. Not
+yet exercised against a live Entra tenant, and not yet run at more than one
+concurrent user. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for what was
+measured and what remains open.
+
+Contributions welcome, particularly deployment reports from estates with different
+printer fleets.
+
+---
+
+## Licence
+
+MIT — see [LICENSE](LICENSE).
+
+Spooler capture and re-injection techniques are adapted from
+[FollowMeFree](https://github.com/m1k3mac/FollowMeFree) (MIT); see
+[NOTICE](NOTICE) for the attribution.

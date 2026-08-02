@@ -223,6 +223,88 @@ Two details the installer encodes deliberately:
   rights can resume the queue, and an unpaused capture queue quietly discards
   work to LPT1.
 
+## Printer state: use PrinterState, not PrinterStatus
+
+Measured on Windows 11. This caused two separate bugs before it was understood.
+
+| Queue | `PrinterStatus` | `PrinterState` | Reality |
+|---|---|---|---|
+| paused | 1 | `0x1` | Paused |
+| offline | 1 | `0x80` | Offline |
+| ready | 3 | `0x0` | Ready |
+
+`Win32_Printer.PrinterStatus` reports `1` ("Other") for **both** paused and
+offline, so it cannot distinguish them. `PrinterState` carries the
+`PRINTER_STATUS_*` bitmask and can; `MSFT_Printer.PrinterStatus` in
+`root/standardcimv2` reports the same numbers.
+
+Both the agent's pause enforcement and the server's status column depend on this.
+The trap is that `Pause()` on an already-paused queue returns `0`, so a wrong
+check fails **silently** — the original agent would have re-paused and logged a
+warning every five seconds on every machine in the estate. The other bug was an
+offline printer being offered as a working target, because `WorkOffline` is
+`False` even for a queue Windows itself calls Offline.
+
+## Performance: the printer list must be cached
+
+`Win32_Printer` enumeration is slow — measured at **6.4 seconds** on a server with
+one unreachable printer, because WMI probes each device. Calling it per request
+was catastrophic, and the PWA polls every ten seconds.
+
+| Endpoint | Uncached | Cached |
+|---|---|---|
+| `/api/printers` | 6,366 ms | **15 ms** |
+| `/api/scan/{code}` | 6,336 ms | **31 ms** |
+| `/api/admin/printers` | 12,543 ms | **12 ms** |
+
+`/api/admin/printers` was doing two enumerations per request. The list is now
+refreshed on a background timer (`PrinterRefreshSeconds`, default 20) so no user
+request ever waits on WMI, and enumeration taking over two seconds logs a warning
+naming the likely cause.
+
+## Verification performed
+
+Measured against a host-based colour laser advertising neither PostScript nor PDF
+— the hardest device in the test fleet.
+
+- Capture holds a job with no paper produced; spool bytes read back via
+  `OpenPrinter("<queue>, Job N")` + `ReadPrinter`.
+- Payload is a valid XPS OPC package reported as datatype `RAW`.
+- Re-injected as `XPS2GDI`, a real A4-landscape PDF rendered correctly — tables,
+  two Thaana fonts and a symbol font all intact.
+- Captured DEVMODE reproduces page setup on release (`landscape, paper=9 (A4)`)
+  against a target whose own default is `portrait, paper=1 (Letter)`.
+- Agent → server upload: multipart, metadata, job store, SQLite, queue drain.
+- Agent key rejects missing and wrong tokens with 401, fixed-time compared.
+- Data directory restricted to SYSTEM + Administrators; a non-elevated session is
+  denied even reading the ACL.
+- Release through the API arrives as `XPS2GDI` with page setup intact.
+- Ownership check: a different account sees zero jobs and gets 404 on release,
+  logged as a security event.
+- Documents deleted on release; orphans swept at startup.
+- QR flow driven in a real browser: sign-in, sticker sheet with rendered codes,
+  scan page, offline warning, and release of two documents to a physical printer
+  with landscape and portrait each preserved. No console errors on any page.
+- Code normalisation, unknown codes (404) and non-admin access (403) all verified.
+
+**Not verified:** Entra sign-in against a live tenant, the Graph identity path in
+anger, margin fidelity measured rather than eyeballed, and any concurrency beyond
+a single user.
+
+## Development without a tenant
+
+Setting `ASPNETCORE_ENVIRONMENT=Development` with no `AzureAd:ClientId` enables
+`/dev/signin?user=<name>`, which issues the auth cookie for any identity named.
+The web app shows a warning banner while it is active.
+
+It is reachable **only** when the environment is Development *and* Entra is
+unconfigured, and Production refuses to start without Entra at all — so it cannot
+be switched on by accident.
+
+To exercise release without wasting paper, target a paused queue: the job is held
+and `tools\Spike-CaptureReinject.ps1 -Action List` shows the datatype and page
+setup that actually arrived.
+
 ## Open
 
 - **Printer IPs are not DHCP-reserved**, across many subnets and floors. Now a
