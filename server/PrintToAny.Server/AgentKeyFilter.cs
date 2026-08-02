@@ -15,11 +15,40 @@ namespace PrintToAny.Server;
 public sealed class AgentKeyFilter(IOptions<ServerOptions> options, ILogger<AgentKeyFilter> log)
     : IEndpointFilter
 {
+    private readonly ServerOptions _options = options.Value;
     private readonly byte[] _expected = Encoding.UTF8.GetBytes(options.Value.AgentApiKey);
+
+    /// <summary>
+    /// Headers that only appear when a request has been forwarded. Kestrel adds
+    /// none of them, so a direct connection from an agent has none.
+    ///
+    /// X-Original-For is included because UseForwardedHeaders consumes
+    /// X-Forwarded-For and moves the original value there - checking only the
+    /// latter would miss every proxied request once that middleware is enabled.
+    /// </summary>
+    private static readonly string[] ProxyHeaders =
+    {
+        "CF-Ray", "CF-Connecting-IP", "X-Forwarded-For", "X-Original-For", "X-Forwarded-Host"
+    };
 
     public async ValueTask<object?> InvokeAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
     {
         var http = context.HttpContext;
+
+        if (_options.RejectAgentUploadViaProxy)
+        {
+            var via = ProxyHeaders.FirstOrDefault(h => http.Request.Headers.ContainsKey(h));
+            if (via is not null)
+            {
+                // 404, not 403: an internet-facing upload endpoint should not
+                // confirm it exists.
+                log.LogWarning(
+                    "Agent upload rejected: arrived through a proxy ({Header} present) from {Ip}. Agents must reach the server directly on the internal address.",
+                    via, http.Connection.RemoteIpAddress);
+                return Results.NotFound();
+            }
+        }
+
         var header = http.Request.Headers.Authorization.ToString();
 
         if (string.IsNullOrEmpty(header) || !header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))

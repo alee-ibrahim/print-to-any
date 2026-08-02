@@ -16,14 +16,40 @@
     the user's behalf.
 
 .PARAMETER Path
-    CSV with columns: Name, Address, Driver, Location
-      Name     - queue name on the server, e.g. 2F-FIN-BRO-L3551CDW
-      Address  - hostname or IP. Prefer a DNS name: printer addresses here are
-                 not DHCP-reserved, and a queue pointing at a stale IP prints
-                 nowhere.
-      Driver   - exact driver name, already installed. See -ListDrivers.
-      Location - optional, e.g. "2F - Finance". Only groups the fallback picker; the
-                 QR sticker label is set in the web UI and does not depend on it.
+    CSV with columns: Name, Address, Driver, Location, DriverInf
+      Name      - queue name on the server, e.g. 2F-FIN-BRO-L3551CDW
+      Address   - hostname or IP. Prefer a DNS name: printer addresses here are
+                  not DHCP-reserved, and a queue pointing at a stale IP prints
+                  nowhere.
+      Driver    - exact driver name. See -ListDrivers for what is already here.
+      Location  - optional, e.g. "2F - Finance". Only groups the fallback picker;
+                  the QR sticker label is set in the web UI and does not need it.
+      DriverInf - optional path to the driver's .inf. If the driver is not
+                  installed yet, it is staged from here automatically.
+
+.NOTES ON DRIVERS
+    A queue cannot be created before its driver exists on this server -
+    Add-Printer fails outright. Three ways to get one there, best first:
+
+    1. INF package, no vendor installer.
+       Download the vendor's "driver only" or "Add Print Wizard" package, unzip
+       it, and put the .inf path in the CSV's DriverInf column. This script then
+       stages it with pnputil and registers it with the spooler. No vendor tray
+       applications, no bundled toolbars, nothing running in the background.
+
+    2. Microsoft IPP Class Driver - no vendor driver at all.
+       Inbox, and works with any IPP Everywhere or AirPrint printer. Put
+       "Microsoft IPP Class Driver" in the Driver column. Fewer paper sizes and
+       no vendor finishing options, but zero driver management. Good for a
+       mixed estate where chasing per-model drivers is not worth it.
+
+    3. The vendor's own installer.
+       Last resort. It usually creates its own queue and installs software you
+       do not want on a server. If you must, install it, delete the queue it
+       created, then run this script to create a clean one.
+
+    Only THIS server needs vendor drivers - it does all the rendering. Client
+    PCs never get them.
 
 .EXAMPLE
     .\Add-PhysicalPrinters.ps1 -ListDrivers
@@ -75,7 +101,48 @@ if ($rows.Count -eq 0) { throw "CSV is empty: $Path" }
 
 foreach ($column in @('Name', 'Address', 'Driver')) {
     if ($rows[0].PSObject.Properties.Name -notcontains $column) {
-        throw "CSV is missing required column '$column'. Required: Name, Address, Driver. Optional: Location."
+        throw "CSV is missing required column '$column'. Required: Name, Address, Driver. Optional: Location, DriverInf."
+    }
+}
+
+function Install-DriverFromInf {
+    <#
+      Stages a driver package into the Windows driver store and registers it with
+      the spooler. Two distinct steps that are easy to confuse:
+
+        pnputil /add-driver  puts the package in the driver store
+        Add-PrinterDriver    makes the spooler aware of it by name
+
+      Doing only the first leaves Add-Printer still failing with "unknown driver",
+      which is a confusing place to end up.
+    #>
+    param([string]$DriverName, [string]$InfPath)
+
+    if (-not (Test-Path $InfPath)) {
+        Write-Warning "  driver INF not found: $InfPath"
+        return $false
+    }
+
+    Write-Host "  staging driver from $InfPath" -ForegroundColor DarkGray
+    $output = & pnputil.exe /add-driver "$InfPath" /install 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "  pnputil failed: $($output -join ' ')"
+        return $false
+    }
+
+    try {
+        Add-PrinterDriver -Name $DriverName -ErrorAction Stop
+        Write-Host "  registered driver '$DriverName'" -ForegroundColor Green
+        return $true
+    }
+    catch {
+        Write-Warning @"
+  the package staged, but the spooler does not recognise the name '$DriverName'.
+  The Driver column must match the driver's name EXACTLY as the INF declares it.
+  Look inside $InfPath for the model lines, or run -ListDrivers after staging.
+  Reported: $($_.Exception.Message)
+"@
+        return $false
     }
 }
 
@@ -95,9 +162,37 @@ foreach ($row in $rows) {
     }
 
     if ($installedDrivers -notcontains $driver) {
-        Write-Warning "'$name': driver '$driver' is not installed on this server. Install it first, or run -ListDrivers to see the exact names."
-        $failed++
-        continue
+        # Inbox drivers are in the driver store already and only need registering
+        # with the spooler - no INF, no download.
+        $staged = $false
+        try {
+            Add-PrinterDriver -Name $driver -ErrorAction Stop
+            Write-Host "  registered inbox driver '$driver'" -ForegroundColor Green
+            $staged = $true
+        }
+        catch { }
+
+        if (-not $staged) {
+            $inf = if ($row.PSObject.Properties.Name -contains 'DriverInf') { "$($row.DriverInf)".Trim() } else { '' }
+            if ($inf) { $staged = Install-DriverFromInf -DriverName $driver -InfPath $inf }
+        }
+
+        if (-not $staged) {
+            Write-Warning @"
+'$name': driver '$driver' is not on this server.
+
+Pick one:
+  * add a DriverInf column pointing at the vendor's .inf and re-run - the driver
+    is staged automatically, with no vendor installer
+  * use "Microsoft IPP Class Driver" instead, which is inbox and needs nothing
+    installed, if this printer supports IPP Everywhere or AirPrint
+  * run -ListDrivers to see the exact spelling of what is already here
+"@
+            $failed++
+            continue
+        }
+
+        $installedDrivers += $driver
     }
 
     $existing = Get-Printer -Name $name -ErrorAction SilentlyContinue

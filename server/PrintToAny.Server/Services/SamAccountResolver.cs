@@ -36,7 +36,10 @@ namespace PrintToAny.Server.Services;
 /// hand one person another person's documents.
 /// </summary>
 public sealed class SamAccountResolver(
-    ITokenAcquisition tokenAcquisition,
+    // Resolved through the provider rather than injected: ITokenAcquisition only
+    // exists when Entra is configured, and injecting it directly makes the whole
+    // container fail to build in development, where it is not.
+    IServiceProvider services,
     IHttpClientFactory httpClientFactory,
     IOptions<ServerOptions> options,
     ILogger<SamAccountResolver> log)
@@ -85,6 +88,14 @@ public sealed class SamAccountResolver(
 
     private async Task<string?> TryGraphAsync(ClaimsPrincipal principal, CancellationToken ct)
     {
+        var tokenAcquisition = services.GetService<ITokenAcquisition>();
+        if (tokenAcquisition is null)
+        {
+            // Entra is not configured - development only. The remaining routes
+            // still apply.
+            return null;
+        }
+
         try
         {
             var token = await tokenAcquisition.GetAccessTokenForUserAsync(

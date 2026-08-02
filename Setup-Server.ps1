@@ -121,6 +121,18 @@ if ($config.behindReverseProxy) { $installArgs['BehindReverseProxy'] = $true }
 & (Join-Path $PSScriptRoot 'deploy\Install-Server.ps1') @installArgs
 if ($LASTEXITCODE -ne 0 -and $null -ne $LASTEXITCODE) { throw "Install-Server.ps1 failed" }
 
+# ---------------------------------------------------------------- cloudflare
+
+if ($config.cloudflare -and $config.cloudflare.enabled) {
+    Step 'Cloudflare Tunnel'
+    if (-not $config.cloudflare.tunnelToken) {
+        Write-Warning 'cloudflare.enabled is true but tunnelToken is empty - skipping. Get the token from Zero Trust > Networks > Tunnels.'
+    }
+    else {
+        & (Join-Path $PSScriptRoot 'deploy\Install-Cloudflared.ps1') -TunnelToken $config.cloudflare.tunnelToken
+    }
+}
+
 # -------------------------------------------------------------- agent package
 
 if (-not $SkipAgentPackage) {

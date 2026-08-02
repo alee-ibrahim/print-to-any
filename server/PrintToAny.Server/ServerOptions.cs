@@ -67,6 +67,22 @@ public sealed class ServerOptions
     public bool BehindReverseProxy { get; set; }
 
     /// <summary>
+    /// Refuse agent uploads that arrived through a reverse proxy or tunnel.
+    ///
+    /// The agent API key is present on every client machine, so an internet-
+    /// reachable upload endpoint means one leaked key lets anyone submit print
+    /// jobs. Documents would also be decrypted at the tunnel provider's edge.
+    ///
+    /// Agents talk to the server directly on the internal address, so they never
+    /// carry proxy headers and are unaffected. Blocking the path at the edge as
+    /// well is sensible, but this check is the one that does not depend on
+    /// somebody configuring a dashboard correctly.
+    ///
+    /// Turn off only if your agents genuinely reach the server through a proxy.
+    /// </summary>
+    public bool RejectAgentUploadViaProxy { get; set; } = true;
+
+    /// <summary>
     /// sAMAccountNames allowed to view the QR sticker sheet. Empty means nobody -
     /// deliberately, so an unconfigured install does not expose printer
     /// administration.

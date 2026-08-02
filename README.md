@@ -200,8 +200,20 @@ job list. It never guesses.
 
 ## Adding printers
 
-Printers are ordinary Windows print queues on the print server. Install the vendor
-driver, then create the queues from a CSV:
+Printers are ordinary Windows print queues on the print server, and **a queue
+cannot be created before its driver exists there** — `Add-Printer` fails
+outright. Three ways to get the driver on the server, best first:
+
+| Approach | When |
+|---|---|
+| **INF package** — vendor's "driver only" download, path in the CSV's `DriverInf` column | Preferred. The script stages it with `pnputil` and registers it. No vendor tray applications or background services on your server. |
+| **`Microsoft IPP Class Driver`** — inbox, nothing to install | Any IPP Everywhere or AirPrint printer. Fewer paper sizes and no vendor finishing options, but zero driver management. Good for a mixed estate. |
+| **Vendor installer** | Last resort. It creates its own queue and installs software you do not want on a server. Install it, delete the queue it made, then use the script for a clean one. |
+
+Only the **server** ever needs vendor drivers — it does all the rendering. Client
+PCs never get them, which is also why ARM64 laptops need nothing special.
+
+Then create the queues from a CSV:
 
 ```powershell
 cd C:\print-to-any\deploy
@@ -213,13 +225,22 @@ cd C:\print-to-any\deploy
 `printers.csv` — see [deploy/printers.sample.csv](deploy/printers.sample.csv):
 
 ```csv
-Name,Address,Driver,Location
-2F-FIN-BRO-L3551CDW,prn-2f-fin.example.org,Brother DCP-L3551CDW series,2F - Finance
+Name,Address,Driver,Location,DriverInf
+2F-FIN-BRO-L3551CDW,prn-2f-fin.example.org,Brother DCP-L3551CDW series,2F - Finance,D:\drivers\brother\BROHL17A.INF
+1F-REC-KYO-M2540,prn-1f-rec.example.org,Microsoft IPP Class Driver,1F - Reception,
 ```
+
+`DriverInf` is optional — supply it and a missing driver is staged automatically;
+omit it and the driver must already be present, or be inbox.
 
 Use DNS names rather than IP addresses unless every printer has a DHCP
 reservation. The script creates the port, creates the queue, sets A4 as the
-default and never shares it.
+default and never shares it. Existing queues are left alone unless you pass
+`-Force`.
+
+If a driver name does not match, the error tells you exactly what to do rather
+than just failing — the `Driver` column must match the name the INF declares,
+character for character.
 
 New queues are picked up automatically and issued a QR code.
 
@@ -290,40 +311,53 @@ Snapdragon laptops get a native build. Use the 64-bit PowerShell path shown abov
 
 ## Publishing to the internet
 
-So people on mobile data can release jobs. Set two values in `config.json`:
+So people on mobile data can release jobs. Cloudflare Tunnel is installed and run
+for you — set it in `config.json` and `Setup-Server.cmd` does the rest:
 
 ```jsonc
 "publicBaseUrl": "https://print.example.org",
-"behindReverseProxy": true
+"behindReverseProxy": true,
+"cloudflare": {
+  "enabled": true,
+  "tunnelToken": "eyJhIjoi..."
+}
 ```
+
+Get the token from **Cloudflare Zero Trust → Networks → Tunnels → Create a tunnel
+→ Cloudflared**. Setup downloads `cloudflared`, installs it as a Windows service,
+configures restart-on-failure and starts it. Re-running setup reinstalls it with
+the current token.
+
+In the tunnel's **Public Hostname** configuration, point your hostname at
+`HTTP → localhost:5199`.
 
 `behindReverseProxy` makes the app trust `X-Forwarded-Proto`. Without it the
 sign-in cookie is never sent and HTTPS redirection loops.
 
-### Block the agent upload path at the edge
+### The agent upload path is never exposed
 
-```yaml
-# cloudflared config.yml
-ingress:
-  - hostname: print.example.org
-    path: ^/api/jobs
-    service: http_status:404      # agents must not be reachable from the internet
+`/api/jobs` must not be reachable from the internet. The agent key sits on **every
+client machine**, so one leaked key would let anyone submit print jobs — and
+Cloudflare terminates TLS, so uploaded documents would be decrypted at its edge.
 
-  - hostname: print.example.org
-    service: http://localhost:5199
+**The server enforces this itself.** Any request to `/api/jobs` carrying proxy
+headers (`CF-Ray`, `CF-Connecting-IP`, `X-Forwarded-For`, `X-Original-For`,
+`X-Forwarded-Host`) is refused with *not found*, before the API key is even
+checked. Agents connect directly to `internalServerUrl` and carry none of them.
 
-  - service: http_status:404
-```
+| Request | Result |
+|---|---|
+| Direct from an agent | accepted |
+| Same key, arriving through the tunnel | **404** |
 
-Two reasons. The agent key is present on **every client machine**, so exposing the
-endpoint means one leaked key lets anyone on the internet submit print jobs. And
-Cloudflare terminates TLS, so every uploaded document would be decrypted at its
-edge.
+Add a path rule in the dashboard blocking `^/api/jobs` as well — but as defence in
+depth. The server-side check is the one that does not depend on a dashboard being
+configured correctly. Set `rejectAgentUploadViaProxy` to `false` only if your
+agents genuinely reach the server through a proxy.
 
-Agents therefore use `internalServerUrl`; people use `publicBaseUrl`. A laptop on
-mobile data cannot upload a *new* job, but can release one already uploaded — jobs
-captured off-network wait in the local queue until the machine is back on the
-network.
+The consequence is deliberate: a laptop on mobile data cannot upload a *new* job,
+but can release one already uploaded. Jobs captured off-network wait in the local
+queue until the machine is back on the network.
 
 Also worth adding at the edge: rate limiting on `/p/*` and `/api/*`.
 

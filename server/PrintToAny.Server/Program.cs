@@ -44,10 +44,17 @@ builder.WebHost.ConfigureKestrel(k => k.Limits.MaxRequestBodySize = serverOption
 
 // ----------------------------------------------------------------- services
 
-var dbPath = Path.Combine(
-    Path.GetDirectoryName(serverOptions.JobStorePath.TrimEnd('\\'))
-        ?? AppContext.BaseDirectory,
-    "printtoany.db");
+var dataRoot = Path.GetDirectoryName(serverOptions.JobStorePath.TrimEnd('\\'))
+               ?? AppContext.BaseDirectory;
+var dbPath = Path.Combine(dataRoot, "printtoany.db");
+
+// Install-Server.ps1 creates this, but the app must not depend on having been
+// installed by it. Without this, running the server directly fails with
+// "SQLite Error 14: unable to open database file", which says nothing useful
+// about a missing directory.
+Directory.CreateDirectory(dataRoot);
+Directory.CreateDirectory(serverOptions.JobStorePath);
+
 builder.Services.AddDbContext<AppDb>(o => o.UseSqlite($"Data Source={dbPath}"));
 
 builder.Services.AddSingleton<JobStore>();

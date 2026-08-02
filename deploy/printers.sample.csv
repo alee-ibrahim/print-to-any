@@ -1,4 +1,4 @@
-Name,Address,Driver,Location
-2F-FIN-BRO-L3551CDW,prn-2f-fin.example.org,Brother DCP-L3551CDW series,2F - Finance
-3F-OPS-TOSH-2518A,prn-3f-ops.example.org,TOSHIBA e-STUDIO2518A,3F - Operations
-1F-REC-HP-MFP428,prn-1f-rec.example.org,HP LaserJet Pro M428f-M429f PCL-6 (V4),1F - Reception
+﻿Name,Address,Driver,Location,DriverInf
+2F-FIN-BRO-L3551CDW,prn-2f-fin.example.org,Brother DCP-L3551CDW series,2F - Finance,D:\drivers\brother\BROHL17A.INF
+3F-OPS-TOSH-2518A,prn-3f-ops.example.org,TOSHIBA e-STUDIO2518A,3F - Operations,
+1F-REC-HP-MFP428,prn-1f-rec.example.org,Microsoft IPP Class Driver,1F - Reception,

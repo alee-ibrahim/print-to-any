@@ -20,8 +20,14 @@
   "//agentApiKey": "Leave blank - Setup-Server.ps1 generates one on first run and writes it back here, so the agent package can be built with it already embedded.",
   "agentApiKey": "",
 
-  "//behindReverseProxy": "true when reached through Cloudflare Tunnel, nginx or ARR.",
+  "//behindReverseProxy": "true when reached through Cloudflare Tunnel, nginx or ARR. Makes the app trust X-Forwarded-Proto; without it the sign-in cookie is never sent and HTTPS redirection loops.",
   "behindReverseProxy": true,
+
+  "//cloudflare": "Optional. Setup-Server.ps1 installs cloudflared as a Windows service using this token. Get it from Cloudflare Zero Trust > Networks > Tunnels > Create a tunnel > Cloudflared. Point the tunnel's public hostname at listenUrl.",
+  "cloudflare": {
+    "enabled": false,
+    "tunnelToken": ""
+  },
 
   "//jobTtlHours": "Unreleased jobs are deleted after this long.",
   "jobTtlHours": 8,
