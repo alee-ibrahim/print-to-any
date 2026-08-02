@@ -1,0 +1,19 @@
+# Normalise line endings so the repo behaves the same for contributors on any OS.
+* text=auto eol=lf
+
+# These are executed by Windows shells and are safest with CRLF.
+*.ps1  text eol=crlf
+*.psm1 text eol=crlf
+*.psd1 text eol=crlf
+*.cmd  text eol=crlf
+*.bat  text eol=crlf
+
+# Visual Studio rewrites these with CRLF regardless.
+*.sln     text eol=crlf
+*.csproj  text eol=crlf
+
+*.svg text
+*.png binary
+*.ico binary
+*.prn binary
+*.spl binary

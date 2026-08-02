@@ -1,0 +1,54 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <!-- net8.0-windows because release calls the Windows spooler directly. This
+         app therefore runs ON the print server, not in a Linux container - it
+         needs local access to the ~50 physical printer queues. -->
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>PrintToAny.Server</RootNamespace>
+    <AssemblyName>PrintToAny.Server</AssemblyName>
+    <UserSecretsId>printtoany-server</UserSecretsId>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- SQLite with EnsureCreated - no migrations to manage for a single-server
+         internal app. -->
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="8.0.11" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="8.0.1" />
+
+    <!-- Entra SSO. AddMicrosoftIdentityWebApp does the OIDC code flow server-side
+         and issues a cookie, so the PWA never touches a token.
+         4.14.1 minimum: 3.5.0 carries GHSA-rpq8-q44m-2rpg. Pinned rather than
+         floating so the build is reproducible. -->
+    <PackageReference Include="Microsoft.Identity.Web" Version="4.14.1" />
+    <PackageReference Include="Microsoft.Identity.Web.UI" Version="4.14.1" />
+    <!-- Renders the printer stickers as SVG. Pinned, like everything else. -->
+    <PackageReference Include="QRCoder" Version="1.8.0" />
+
+    <!-- Win32_Printer, to enumerate release targets. -->
+    <PackageReference Include="System.Management" Version="8.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Same interop as the agent. Capture and release must not drift apart. -->
+    <ProjectReference Include="..\..\src\PtaSpool\PtaSpool.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Keep the development settings out of the published output. They carry a
+         placeholder agent key and enable the /dev/signin stub, neither of which
+         should ever be sitting on the print server - even though Production does
+         not load the file. -->
+    <Content Update="appsettings.Development.json" CopyToPublishDirectory="Never" />
+
+    <!-- The administration pages live OUTSIDE wwwroot so the static-file
+         middleware cannot serve them. They are handed out only by an endpoint
+         that checks the caller is an administrator - this app is reachable from
+         the internet through a tunnel, and the admin UI should not be. -->
+    <Content Include="private\**" CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,484 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b3d2e">
+<title>Print Anywhere</title>
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<style>
+  /* Dependency-free on purpose: no framework, no CDN, no webfont. This page is
+     opened by someone standing at a printer on office wifi, so it must paint
+     immediately. */
+  :root {
+    --bg: #f5f6f7; --surface: #fff; --border: #dfe3e6;
+    --text: #16191c; --muted: #5f6b76;
+    --accent: #0b3d2e; --accent-text: #fff;
+    --ok: #1c7c4a; --radius: 10px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14171a; --surface: #1c2024; --border: #2d3339;
+      --text: #e8eaed; --muted: #9aa5b1;
+      --accent: #4bbf8a; --accent-text: #06231a; --ok: #6edea2;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    -webkit-text-size-adjust: 100%;
+  }
+  header {
+    background: var(--accent); color: var(--accent-text);
+    padding: 14px 16px; padding-top: max(14px, env(safe-area-inset-top));
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  }
+  header h1 { font-size: 1.05rem; margin: 0; font-weight: 600; flex: 1; }
+  header .who { font-size: .85rem; opacity: .9; }
+  header a { color: var(--accent-text); border: 1px solid currentColor;
+             border-radius: 6px; padding: 5px 10px; font-size: .8rem; text-decoration: none; }
+  main { max-width: 720px; margin: 0 auto; padding: 16px; }
+  .card { background: var(--surface); border: 1px solid var(--border);
+          border-radius: var(--radius); padding: 14px; margin-bottom: 12px; }
+
+  /* The scanned printer must be unmistakable: if it is the wrong one, the user
+     needs to notice BEFORE tapping, not after collecting the paper. */
+  .target { background: var(--surface); border: 2px solid var(--accent);
+            border-radius: var(--radius); padding: 16px; margin-bottom: 16px; }
+  .target .eyebrow { font-size: .72rem; text-transform: uppercase;
+                     letter-spacing: .08em; color: var(--muted); }
+  .target .name { font-size: 1.3rem; font-weight: 700; margin: 4px 0 6px;
+                  overflow-wrap: anywhere; }
+
+  .job-head { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; }
+  .job-title { font-weight: 600; overflow-wrap: anywhere; }
+  .meta { color: var(--muted); font-size: .85rem; margin-top: 3px; }
+  button.primary, a.primary {
+    background: var(--accent); color: var(--accent-text); border: none;
+    border-radius: 8px; padding: 12px 18px; font-size: 1rem; cursor: pointer;
+    font-weight: 600; white-space: nowrap; text-decoration: none;
+    display: inline-block; text-align: center;
+  }
+  button.big { width: 100%; padding: 16px; font-size: 1.1rem; }
+  button.ghost { background: transparent; color: var(--muted);
+                 border: 1px solid var(--border); border-radius: 6px;
+                 padding: 9px 14px; font-size: .85rem; cursor: pointer; }
+  button:disabled { opacity: .55; cursor: not-allowed; }
+  .printer { display: flex; align-items: center; gap: 10px; width: 100%;
+             background: transparent; border: 1px solid var(--border); color: var(--text);
+             border-radius: 8px; padding: 10px 12px; margin-bottom: 6px;
+             cursor: pointer; text-align: left; font-size: .9rem; }
+  .printer:hover:not(:disabled) { border-color: var(--accent); }
+  .printer .name { flex: 1; font-weight: 500; overflow-wrap: anywhere; }
+  .printers { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 12px; }
+  .group-label { font-size: .72rem; text-transform: uppercase; letter-spacing: .06em;
+                 color: var(--muted); margin: 10px 0 5px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; background: var(--ok); }
+  .dot.off { background: var(--muted); }
+  .status { font-size: .75rem; color: var(--muted); }
+  .empty { text-align: center; color: var(--muted); padding: 40px 16px; }
+  .banner { border-radius: var(--radius); padding: 12px 14px; margin-bottom: 12px; font-size: .9rem; }
+  .banner.error { background: #fdecec; color: #7a1f1f; border: 1px solid #f3c9c9; }
+  .banner.ok { background: #e8f6ee; color: #14522f; border: 1px solid #bfe3ce; }
+  @media (prefers-color-scheme: dark) {
+    .banner.error { background: #3a1d1d; color: #f6cfcf; border-color: #5c2b2b; }
+    .banner.ok { background: #16301f; color: #c9e9d5; border-color: #275238; }
+  }
+  .signin { text-align: center; padding: 60px 20px; }
+  .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid currentColor;
+             border-right-color: transparent; border-radius: 50%;
+             animation: spin .7s linear infinite; vertical-align: -2px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Print Anywhere</h1>
+  <span class="who" id="who"></span>
+  <!-- Shown only to accounts in AdminSamAccounts. Without it an administrator has
+       to know the URL by heart. -->
+  <a id="adminlink" href="/admin.html" hidden>Printers</a>
+  <a id="signout" href="#" hidden>Sign out</a>
+</header>
+
+<main>
+  <div id="banner"></div>
+  <div id="content"><div class="empty"><span class="spinner"></span> Loading…</div></div>
+</main>
+
+<script>
+'use strict';
+
+const el = (id) => document.getElementById(id);
+
+// A URL of /p/<code> means a printer sticker was scanned. Anything else is the
+// ordinary "show me my jobs" view.
+const scanMatch = location.pathname.match(/^\/p\/([A-Za-z0-9]+)\/?$/);
+const scanCode = scanMatch ? scanMatch[1] : null;
+
+let printers = [];
+let expandedJobId = null;
+let pollTimer = null;
+let signInTemplate = '/MicrosoftIdentity/Account/SignIn?redirectUri={returnUrl}';
+let signOutUrl = '/MicrosoftIdentity/Account/SignOut';
+let autoRelease = false;
+let autoReleaseDone = false;
+
+function banner(message, kind) {
+  el('banner').innerHTML = message ? `<div class="banner ${kind}">${escapeHtml(message)}</div>` : '';
+}
+
+function escapeHtml(s) {
+  // Document names and printer labels are user- and admin-supplied.
+  return String(s).replace(/[&<>"']/g, c =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function ago(iso) {
+  const secs = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (secs < 60) return 'just now';
+  if (secs < 3600) return `${Math.floor(secs / 60)} min ago`;
+  const h = Math.floor(secs / 3600);
+  return h === 1 ? '1 hour ago' : `${h} hours ago`;
+}
+
+function sizeText(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1048576) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / 1048576).toFixed(1)} MB`;
+}
+
+function signInHref() {
+  // Come back to wherever we are - critically, back to /p/<code> after a scan,
+  // so the user does not have to find the printer again.
+  return signInTemplate.replace('{returnUrl}',
+    encodeURIComponent(location.pathname + location.search));
+}
+
+async function api(path, options) {
+  const response = await fetch(path, {
+    credentials: 'same-origin',
+    headers: { 'X-Requested-With': 'fetch', ...(options && options.headers) },
+    ...options
+  });
+  if (response.status === 401) { showSignIn(); throw new Error('signed out'); }
+  return response;
+}
+
+function showSignIn() {
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  el('who').textContent = '';
+  el('signout').hidden = true;
+  el('content').innerHTML = `
+    <div class="signin">
+      ${scanCode ? '<p>Sign in to print at this printer.</p>' :
+                   '<p>Sign in to see the documents waiting to print.</p>'}
+      <a class="primary" href="${escapeHtml(signInHref())}">Sign in</a>
+    </div>`;
+}
+
+async function start() {
+  let me;
+  try {
+    const response = await fetch('/api/me', { credentials: 'same-origin' });
+    me = await response.json();
+    if (me.signInUrlTemplate) signInTemplate = me.signInUrlTemplate;
+    if (me.signOutUrl) signOutUrl = me.signOutUrl;
+    if (response.status === 403 && me.error) {
+      el('content').innerHTML = '';
+      banner(me.error, 'error');
+      return;
+    }
+  } catch {
+    banner('Cannot reach the print server.', 'error');
+    return;
+  }
+
+  if (!me.authenticated) { showSignIn(); return; }
+
+  el('who').textContent = me.displayName || me.samAccountName;
+  el('signout').href = signOutUrl;
+  el('signout').hidden = false;
+  el('adminlink').hidden = !me.isAdmin;
+  autoRelease = !!me.autoReleaseOnScan;
+
+  if (me.devMode) {
+    banner('Development mode: no Entra tenant configured, identity is not verified.', 'error');
+  }
+
+  if (scanCode) {
+    await refreshScan();
+    pollTimer = setInterval(refreshScan, 10000);
+  } else {
+    await loadPrinters();
+    await refresh();
+    pollTimer = setInterval(refresh, 10000);
+  }
+}
+
+// ------------------------------------------------------------- scan mode
+
+async function refreshScan() {
+  let data;
+  try {
+    const response = await api(`/api/scan/${encodeURIComponent(scanCode)}`);
+    data = await response.json();
+    if (!response.ok) {
+      el('content').innerHTML = '';
+      banner(data.detail || data.error || `Could not read that code (${response.status}).`, 'error');
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      return;
+    }
+  } catch (error) {
+    if (error.message !== 'signed out') banner('Could not reach the print server.', 'error');
+    return;
+  }
+
+  renderScan(data);
+
+  // Opt-in only: a scan is easy to trigger by accident, and printing everything
+  // unprompted can leave a confidential document in the wrong tray.
+  if (autoRelease && !autoReleaseDone && data.jobs.length > 0) {
+    autoReleaseDone = true;
+    await releaseScan(null, null);
+  }
+}
+
+function renderScan(data) {
+  const p = data.printer;
+  const jobs = data.jobs;
+
+  let html = `
+    <div class="target">
+      <div class="eyebrow">Printing at</div>
+      <div class="name">${escapeHtml(p.label)}</div>
+      <div class="status">
+        <span class="dot ${p.online ? '' : 'off'}"></span> ${escapeHtml(p.status)}
+        &middot; code ${escapeHtml(p.code)}
+      </div>
+    </div>`;
+
+  if (jobs.length === 0) {
+    html += `
+      <div class="empty">
+        <p><strong>Nothing waiting.</strong></p>
+        <p>Print to <em>Print Anywhere</em> from any application, then scan again.</p>
+      </div>`;
+    el('content').innerHTML = html;
+    return;
+  }
+
+  if (!p.online) {
+    html += `<div class="banner error">This printer reports ${escapeHtml(p.status)}. Printing may not succeed.</div>`;
+  }
+
+  html += `<button class="primary big" id="release-all">
+             ${jobs.length === 1 ? 'Print this document' : `Print all ${jobs.length} documents`}
+           </button>`;
+
+  if (jobs.length > 1) {
+    html += `<p class="meta" style="text-align:center;margin:10px 0 4px">or choose individually</p>`;
+  }
+
+  for (const job of jobs) {
+    html += `
+      <div class="card">
+        <div class="job-head">
+          <div>
+            <div class="job-title">${escapeHtml(job.document)}</div>
+            <div class="meta">
+              ${job.pages || '?'} page${job.pages === 1 ? '' : 's'} &middot;
+              ${sizeText(job.bytes)} &middot; ${ago(job.capturedUtc)}
+              ${job.pageSetup ? '<br>' + escapeHtml(job.pageSetup) : ''}
+            </div>
+          </div>
+          ${jobs.length > 1 ? `<button class="primary" data-one="${job.id}">Print</button>` : ''}
+        </div>
+      </div>`;
+  }
+
+  el('content').innerHTML = html;
+
+  el('release-all').addEventListener('click', (e) => releaseScan(null, e.currentTarget));
+  el('content').querySelectorAll('[data-one]').forEach(button =>
+    button.addEventListener('click', () =>
+      releaseScan([Number(button.dataset.one)], button)));
+}
+
+async function releaseScan(jobIds, button) {
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  const original = button ? button.innerHTML : null;
+  if (button) {
+    button.disabled = true;
+    button.innerHTML = '<span class="spinner"></span> Sending…';
+  }
+  banner('', '');
+
+  try {
+    const response = await api(`/api/scan/${encodeURIComponent(scanCode)}/release`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jobIds: jobIds })
+    });
+    const result = await response.json();
+
+    if (!response.ok) {
+      banner(result.detail || result.error || `Could not print (${response.status}).`, 'error');
+      return;
+    }
+
+    const sent = (result.released || []).length;
+    if (sent > 0) {
+      banner(`Sent ${sent} document${sent === 1 ? '' : 's'} to ${result.printer}.`, 'ok');
+    }
+    for (const f of (result.failed || [])) {
+      banner(`${f.document}: ${f.error}`, 'error');
+    }
+  } catch (error) {
+    if (error.message !== 'signed out') banner('Could not reach the print server.', 'error');
+  } finally {
+    if (button) { button.disabled = false; button.innerHTML = original; }
+    await refreshScan();
+    if (!pollTimer) pollTimer = setInterval(refreshScan, 10000);
+  }
+}
+
+// ------------------------------------------------------------- home mode
+
+async function loadPrinters() {
+  try {
+    const response = await api('/api/printers');
+    printers = response.ok ? await response.json() : [];
+  } catch { printers = []; }
+}
+
+async function refresh() {
+  let jobs;
+  try {
+    const response = await api('/api/my/jobs');
+    if (!response.ok) throw new Error(`status ${response.status}`);
+    jobs = await response.json();
+  } catch (error) {
+    if (error.message !== 'signed out') banner('Could not load your jobs.', 'error');
+    return;
+  }
+  render(jobs);
+}
+
+function render(jobs) {
+  if (!jobs.length) {
+    el('content').innerHTML = `
+      <div class="empty">
+        <p><strong>Nothing waiting.</strong></p>
+        <p>Print to <em>Print Anywhere</em> from any application, then scan the QR
+           code on the printer you are standing next to.</p>
+      </div>`;
+    return;
+  }
+
+  el('content').innerHTML = jobs.map(job => `
+    <div class="card">
+      <div class="job-head">
+        <div>
+          <div class="job-title">${escapeHtml(job.document)}</div>
+          <div class="meta">
+            ${job.pages || '?'} page${job.pages === 1 ? '' : 's'} &middot;
+            ${sizeText(job.bytes)} &middot; ${ago(job.capturedUtc)}
+            ${job.pageSetup ? '<br>' + escapeHtml(job.pageSetup) : ''}
+          </div>
+        </div>
+        <button class="primary" data-choose="${job.id}">
+          ${expandedJobId === job.id ? 'Cancel' : 'Print'}
+        </button>
+      </div>
+      ${expandedJobId === job.id ? printerListHtml(job.id) : ''}
+    </div>`).join('') + `
+    <p class="meta" style="text-align:center">
+      Tip: scan the QR code on a printer to skip choosing from this list.
+    </p>
+    <div style="text-align:center"><button class="ghost" id="refresh">Refresh</button></div>`;
+
+  el('content').querySelectorAll('[data-choose]').forEach(button => {
+    button.addEventListener('click', () => {
+      const id = Number(button.dataset.choose);
+      expandedJobId = expandedJobId === id ? null : id;
+      banner('', '');
+      refresh();
+    });
+  });
+  el('content').querySelectorAll('[data-release]').forEach(button => {
+    button.addEventListener('click', () =>
+      release(Number(button.dataset.release), button.dataset.printer, button));
+  });
+  const refreshButton = el('refresh');
+  if (refreshButton) refreshButton.addEventListener('click', refresh);
+}
+
+function printerListHtml(jobId) {
+  if (!printers.length) {
+    return `<div class="printers"><div class="status">No printers available on the server.</div></div>`;
+  }
+  const groups = new Map();
+  for (const printer of printers) {
+    const key = printer.location || 'Other';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(printer);
+  }
+  let html = '<div class="printers">';
+  for (const [location, list] of groups) {
+    html += `<div class="group-label">${escapeHtml(location)}</div>`;
+    for (const printer of list) {
+      html += `
+        <button class="printer" data-release="${jobId}"
+                data-printer="${escapeHtml(printer.name)}" ${printer.online ? '' : 'disabled'}>
+          <span class="dot ${printer.online ? '' : 'off'}"></span>
+          <span class="name">${escapeHtml(printer.name)}</span>
+          <span class="status">${escapeHtml(printer.status)}</span>
+        </button>`;
+    }
+  }
+  return html + '</div>';
+}
+
+async function release(jobId, printer, button) {
+  button.disabled = true;
+  const original = button.innerHTML;
+  button.innerHTML = '<span class="spinner"></span> Sending…';
+  banner('', '');
+  try {
+    const response = await api(`/api/my/jobs/${jobId}/release`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ printer })
+    });
+    if (response.ok) {
+      expandedJobId = null;
+      banner(`Sent to ${printer}.`, 'ok');
+      await refresh();
+      return;
+    }
+    let detail = `status ${response.status}`;
+    try {
+      const problem = await response.json();
+      detail = problem.detail || problem.error || detail;
+    } catch { /* non-JSON body */ }
+    banner(`Could not print: ${detail}`, 'error');
+  } catch (error) {
+    if (error.message !== 'signed out') banner('Could not reach the print server.', 'error');
+  } finally {
+    button.disabled = false;
+    button.innerHTML = original;
+  }
+}
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch(() => { /* installability only */ });
+}
+
+start();
+</script>
+</body>
+</html>

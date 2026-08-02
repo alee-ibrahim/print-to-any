@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Printer stickers - Print Anywhere</title>
+<!-- Without this the browser requests /favicon.ico on every load and logs a 404. -->
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<style>
+  /* Designed to be printed on A4 and cut up, so everything is sized in mm and
+     the on-screen chrome disappears under @media print. */
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 -apple-system, "Segoe UI", system-ui, sans-serif;
+         background: #f5f6f7; color: #16191c; }
+  .chrome { background: #0b3d2e; color: #fff; padding: 14px 18px;
+            display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .chrome h1 { margin: 0; font-size: 1.05rem; flex: 1; }
+  .chrome button, .chrome a { background: transparent; color: #fff;
+      border: 1px solid currentColor; border-radius: 6px; padding: 6px 12px;
+      font-size: .85rem; cursor: pointer; text-decoration: none; }
+  .note { max-width: 820px; margin: 16px auto; padding: 0 16px; color: #5f6b76; font-size: .9rem; }
+  .sheet { display: flex; flex-wrap: wrap; gap: 8mm; padding: 16px;
+           max-width: 820px; margin: 0 auto; }
+
+  .sticker {
+    width: 85mm; background: #fff; border: 1px solid #cfd6dc; border-radius: 3mm;
+    padding: 6mm; display: flex; gap: 5mm; align-items: center;
+    break-inside: avoid; page-break-inside: avoid;
+  }
+  .sticker svg { width: 30mm; height: 30mm; display: block; flex: 0 0 auto; }
+  .sticker .text { min-width: 0; }
+  .sticker .eyebrow { font-size: 2.6mm; letter-spacing: .08em;
+                      text-transform: uppercase; color: #5f6b76; }
+  .sticker .label { font-size: 4mm; font-weight: 700; line-height: 1.25;
+                    margin: 1mm 0 1.5mm; overflow-wrap: anywhere; }
+  /* The code is printed in text as well as in the QR: cameras fail, and someone
+     needs to be able to type it or read it out over the phone to IT. */
+  .sticker .code { font-family: ui-monospace, Consolas, monospace;
+                   font-size: 5mm; font-weight: 700; letter-spacing: .12em; }
+  .sticker .host { font-size: 2.5mm; color: #5f6b76; margin-top: 1mm; overflow-wrap: anywhere; }
+  .missing { border-color: #c98a8a; background: #fdf6f6; }
+  .missing .warn { color: #a12b2b; font-size: 2.8mm; margin-top: 1mm; }
+  .status { max-width: 820px; margin: 16px auto; padding: 0 16px; }
+
+  @media print {
+    .chrome, .note, .status { display: none; }
+    body { background: #fff; }
+    .sheet { padding: 0; gap: 4mm; max-width: none; }
+    .sticker { border: 1px dashed #999; }
+    .missing { display: none; }   /* never sticker a printer that is not installed */
+  }
+</style>
+</head>
+<body>
+
+<div class="chrome">
+  <h1>Printer stickers</h1>
+  <a href="/">Back</a>
+  <button onclick="window.print()">Print sheet</button>
+</div>
+
+<div class="note">
+  One sticker per printer. Each carries a QR code pointing at
+  <code>/p/&lt;code&gt;</code> — scan it, sign in, tap once. The code is printed as
+  text too, because cameras fail and someone will need to type it.
+  Printers not currently installed on the server are shown here but omitted from
+  the printed sheet.
+</div>
+
+<div class="status" id="status">Loading…</div>
+<div class="sheet" id="sheet"></div>
+
+<script>
+'use strict';
+
+const escapeHtml = (s) => String(s).replace(/[&<>"']/g, c =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+// ?code=XXXXXX prints a single sticker - for replacing one damaged label rather
+// than reprinting the whole sheet.
+const onlyCode = new URLSearchParams(location.search).get('code');
+
+async function load() {
+  const status = document.getElementById('status');
+  let data;
+  try {
+    const response = await fetch('/api/admin/printers', { credentials: 'same-origin' });
+    if (response.status === 401) {
+      status.innerHTML = 'You are signed out. <a href="/">Go to sign in</a>';
+      return;
+    }
+    if (response.status === 403) {
+      status.textContent = 'Your account is not on the administrator list for this server (PrintToAny:AdminSamAccounts).';
+      return;
+    }
+    if (!response.ok) { status.textContent = `Could not load printers (${response.status}).`; return; }
+    data = await response.json();
+  } catch {
+    status.textContent = 'Could not reach the print server.';
+    return;
+  }
+
+  let printers = data.printers || [];
+  if (onlyCode) {
+    printers = printers.filter(p => p.code.toUpperCase() === onlyCode.toUpperCase());
+    document.querySelector('h1').textContent = `Sticker ${onlyCode.toUpperCase()}`;
+  }
+
+  if (!printers.length) {
+    status.textContent = onlyCode
+      ? `No printer with code ${onlyCode}.`
+      : 'No printers found on the server.';
+    return;
+  }
+
+  const missing = printers.filter(p => !p.installed).length;
+  let note = `${printers.length} printer${printers.length === 1 ? '' : 's'}`
+    + (missing ? ` — ${missing} not installed and excluded from the printed sheet.` : '.');
+
+  // The single most damaging misconfiguration: stickers that encode localhost are
+  // only discovered after they are stuck to fifty printers.
+  if (!data.publicBaseUrlConfigured) {
+    note += ` WARNING: PrintToAny:PublicBaseUrl is not set, so these stickers point at ${data.baseUrl}.`
+          + ` Do not print them until it is set to the address phones will use.`;
+    status.style.color = '#a12b2b';
+    status.style.fontWeight = '600';
+  }
+  status.textContent = note;
+
+  document.getElementById('sheet').innerHTML = printers.map(p => `
+    <div class="sticker ${p.installed ? '' : 'missing'}">
+      <img src="/api/admin/qr/${encodeURIComponent(p.code)}.svg" alt="QR code for ${escapeHtml(p.label)}"
+           width="113" height="113" style="width:30mm;height:30mm;flex:0 0 auto">
+      <div class="text">
+        <div class="eyebrow">Scan to print here</div>
+        <div class="label">${escapeHtml(p.label)}</div>
+        <div class="code">${escapeHtml(p.code)}</div>
+        <div class="host">${escapeHtml(p.url)}</div>
+        ${p.installed ? '' : `<div class="warn">Not installed on the server (${escapeHtml(p.status)})</div>`}
+      </div>
+    </div>`).join('');
+
+  // Straight to the print dialog for a single sticker - that is the only reason
+  // to open this view.
+  if (onlyCode && printers.length === 1 && data.publicBaseUrlConfigured) {
+    setTimeout(() => window.print(), 400);
+  }
+}
+
+load();
+</script>
+</body>
+</html>

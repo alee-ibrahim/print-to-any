@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+
+    <!-- Nullable is disabled HERE rather than with a #nullable directive in the
+         source, because PtaSpool.cs is also loaded by Add-Type from
+         tools\Spike-CaptureReinject.ps1. Windows PowerShell 5.1 compiles with the
+         old C# compiler, which rejects `#nullable` outright.
+
+         So the file must stay free of modern directives, and the two consumers
+         each set their own compiler options. The interop DTOs are plain mutable
+         fields filled in by the marshaller, so nullable analysis adds nothing.
+
+         Keep this file C# 5 compatible for the same reason: no string
+         interpolation, no expression-bodied members, no target-typed `new()`. -->
+    <Nullable>disable</Nullable>
+
+    <RootNamespace></RootNamespace>
+    <AssemblyName>PtaSpool</AssemblyName>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+</Project>

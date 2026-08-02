@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" role="img" aria-label="Print Anywhere">
+  <!-- Padded well inside the frame so maskable cropping does not clip it. -->
+  <rect width="192" height="192" rx="40" fill="#0b3d2e"/>
+  <g fill="none" stroke="#4bbf8a" stroke-width="9" stroke-linecap="round" stroke-linejoin="round">
+    <!-- printer body -->
+    <path d="M52 84V44h88v40"/>
+    <path d="M36 84h120v46h-24"/>
+    <path d="M60 130H36"/>
+    <!-- sheet emerging -->
+    <path d="M60 110h72v42H60z" fill="#0b3d2e"/>
+    <path d="M76 126h40M76 140h28"/>
+  </g>
+  <circle cx="140" cy="102" r="6" fill="#4bbf8a"/>
+</svg>

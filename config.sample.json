@@ -1,0 +1,35 @@
+{
+  "//": "Copy to config.json and edit. config.json is gitignored because it holds secrets.",
+
+  "//publicBaseUrl": "What phones and browsers reach. Baked into every QR sticker - get it right before printing any.",
+  "publicBaseUrl": "https://print.example.org",
+
+  "//internalServerUrl": "What the AGENTS reach. Usually different from publicBaseUrl: if you expose the app through a tunnel you should block /api/jobs at the edge, so agents must use the internal address.",
+  "internalServerUrl": "https://printsrv.example.org",
+
+  "//entra": "App registration. Web platform, redirect URI <publicBaseUrl>/signin-oidc, and the User.Read delegated Graph permission.",
+  "entra": {
+    "tenantId": "",
+    "clientId": "",
+    "clientSecret": ""
+  },
+
+  "//adminSamAccounts": "Who can manage printers and print stickers. Bare sAMAccountNames. Empty means nobody.",
+  "adminSamAccounts": [],
+
+  "//agentApiKey": "Leave blank - Setup-Server.ps1 generates one on first run and writes it back here, so the agent package can be built with it already embedded.",
+  "agentApiKey": "",
+
+  "//behindReverseProxy": "true when reached through Cloudflare Tunnel, nginx or ARR.",
+  "behindReverseProxy": true,
+
+  "//jobTtlHours": "Unreleased jobs are deleted after this long.",
+  "jobTtlHours": 8,
+
+  "//queueName": "What users see in the print dialog on their PC.",
+  "queueName": "Print Anywhere",
+
+  "installDir": "C:\\PrintToAny",
+  "dataRoot": "C:\\ProgramData\\PrintToAny",
+  "listenUrl": "http://localhost:5199"
+}

@@ -1,0 +1,51 @@
+# Build output
+bin/
+obj/
+*.user
+*.suo
+.vs/
+
+# Published agent binaries. ~36 MB per architecture - rebuild with
+# deploy\Build-Agent.ps1 rather than committing them.
+deploy/payload/
+
+# CAPTURED PRINT JOBS. These files are the documents themselves, in the clear.
+# They must never reach source control.
+spool/
+*.prn
+*.spl
+
+# Runtime state
+*.db
+*.db-shm
+*.db-wal
+
+# DEPLOYMENT CONFIG AND SECRETS.
+#
+# config.json holds the Entra client secret and the agent API key - it is the one
+# file you edit per deployment, and it must never be committed. config.sample.json
+# is the committed template.
+config.json
+
+# dist\agent contains agent-config.json, which carries the API key.
+dist/
+publish/
+
+# The real runtime secrets live in C:\ProgramData\PrintToAny\ (server.json,
+# agent.json), ACLed to SYSTEM + Administrators. These patterns are belt and braces.
+appsettings.Production.json
+appsettings.*.local.json
+server.json
+agent.json
+agent-config.json
+
+# Your real printer list. printers.sample.csv is the committed template.
+deploy/printers.csv
+*.pfx
+*.key
+*.pem
+
+# Test and tooling artefacts
+.playwright-mcp/
+*.png
+*.log

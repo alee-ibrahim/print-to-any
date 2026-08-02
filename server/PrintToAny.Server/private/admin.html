@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b3d2e">
+<title>Manage printers - Print Anywhere</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<style>
+  :root {
+    --bg: #f5f6f7; --surface: #fff; --border: #dfe3e6;
+    --text: #16191c; --muted: #5f6b76;
+    --accent: #0b3d2e; --accent-text: #fff;
+    --ok: #1c7c4a; --danger: #a12b2b; --radius: 10px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14171a; --surface: #1c2024; --border: #2d3339;
+      --text: #e8eaed; --muted: #9aa5b1;
+      --accent: #4bbf8a; --accent-text: #06231a;
+      --ok: #6edea2; --danger: #ef8080;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+  header { background: var(--accent); color: var(--accent-text);
+           padding: 14px 16px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  header h1 { margin: 0; font-size: 1.05rem; flex: 1; }
+  header a { color: var(--accent-text); border: 1px solid currentColor; border-radius: 6px;
+             padding: 5px 10px; font-size: .8rem; text-decoration: none; }
+  main { max-width: 900px; margin: 0 auto; padding: 16px; }
+  .note { color: var(--muted); font-size: .9rem; margin-bottom: 16px; }
+  .note code { background: var(--surface); border: 1px solid var(--border);
+               border-radius: 4px; padding: 1px 5px; font-size: .85em; }
+
+  .row { background: var(--surface); border: 1px solid var(--border);
+         border-radius: var(--radius); padding: 14px; margin-bottom: 10px;
+         display: flex; gap: 14px; align-items: flex-start; flex-wrap: wrap; }
+  .row.gone { border-color: #c98a8a; }
+  .row img { width: 72px; height: 72px; flex: 0 0 auto; background: #fff; border-radius: 4px; }
+  .row .body { flex: 1; min-width: 220px; }
+  .code { font-family: ui-monospace, Consolas, monospace; font-weight: 700;
+          letter-spacing: .1em; font-size: 1.05rem; }
+  .queue { color: var(--muted); font-size: .82rem; overflow-wrap: anywhere; }
+  .pill { display: inline-block; font-size: .72rem; border: 1px solid var(--border);
+          border-radius: 99px; padding: 1px 8px; color: var(--muted); }
+  .pill.bad { border-color: var(--danger); color: var(--danger); }
+
+  input[type=text] { width: 100%; padding: 9px 10px; font-size: .95rem;
+                     border: 1px solid var(--border); border-radius: 6px;
+                     background: var(--bg); color: var(--text); margin: 6px 0; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+  button { border-radius: 6px; padding: 8px 12px; font-size: .85rem; cursor: pointer; }
+  button.primary { background: var(--accent); color: var(--accent-text); border: none; font-weight: 600; }
+  button.ghost { background: transparent; color: var(--muted); border: 1px solid var(--border); }
+  button.danger { background: transparent; color: var(--danger); border: 1px solid currentColor; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .banner { border-radius: var(--radius); padding: 12px 14px; margin-bottom: 12px; font-size: .9rem; }
+  .banner.error { background: #fdecec; color: #7a1f1f; border: 1px solid #f3c9c9; }
+  .banner.ok { background: #e8f6ee; color: #14522f; border: 1px solid #bfe3ce; }
+  @media (prefers-color-scheme: dark) {
+    .banner.error { background: #3a1d1d; color: #f6cfcf; border-color: #5c2b2b; }
+    .banner.ok { background: #16301f; color: #c9e9d5; border-color: #275238; }
+  }
+  .empty { text-align: center; color: var(--muted); padding: 40px 16px; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Manage printers</h1>
+  <a href="/">Jobs</a>
+  <a href="/stickers.html">Sticker sheet</a>
+</header>
+
+<main>
+  <div class="note">
+    Printers are <strong>not added here</strong> — they are ordinary Windows print
+    queues on the print server. Add them with
+    <code>deploy\Add-PhysicalPrinters.ps1</code> or Windows' own Add Printer, and
+    this list picks them up automatically with a QR code issued for each.
+    <br><br>
+    What you set here is the <strong>label</strong>: the words a user reads after
+    scanning, to confirm they are at the right device. Make it describe a physical
+    place — <em>"7F — IT, by the kitchen"</em> — not the model name.
+  </div>
+
+  <div id="banner"></div>
+  <div id="list"><div class="empty">Loading…</div></div>
+</main>
+
+<script>
+'use strict';
+
+const el = (id) => document.getElementById(id);
+const escapeHtml = (s) => String(s ?? '').replace(/[&<>"']/g, c =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+function banner(message, kind) {
+  el('banner').innerHTML = message ? `<div class="banner ${kind}">${escapeHtml(message)}</div>` : '';
+}
+
+async function api(path, options) {
+  return fetch(path, {
+    credentials: 'same-origin',
+    headers: { 'X-Requested-With': 'fetch', ...(options && options.headers) },
+    ...options
+  });
+}
+
+async function load() {
+  let printers;
+  try {
+    const response = await api('/api/admin/printers');
+    if (response.status === 401) {
+      el('list').innerHTML =
+        `<div class="empty"><p>You are signed out.</p><a href="/">Go to sign in</a></div>`;
+      return;
+    }
+    if (response.status === 403) {
+      el('list').innerHTML = `<div class="empty">
+        <p><strong>Not an administrator.</strong></p>
+        <p>Add your account name to <code>PrintToAny:AdminSamAccounts</code> on the server.</p></div>`;
+      return;
+    }
+    if (!response.ok) { el('list').innerHTML = `<div class="empty">Could not load printers (${response.status}).</div>`; return; }
+    const data = await response.json();
+    printers = data.printers || [];
+
+    if (!data.publicBaseUrlConfigured) {
+      banner(`PrintToAny:PublicBaseUrl is not set, so stickers would encode ${data.baseUrl}. `
+           + `Set it to the address phones will use before printing any stickers.`, 'error');
+    }
+  } catch {
+    el('list').innerHTML = `<div class="empty">Could not reach the print server.</div>`;
+    return;
+  }
+
+  if (!printers.length) {
+    el('list').innerHTML = `<div class="empty">
+      <p><strong>No printers on the server.</strong></p>
+      <p>Add Windows print queues first, then reload.</p></div>`;
+    return;
+  }
+
+  el('list').innerHTML = printers.map(p => `
+    <div class="row ${p.installed ? '' : 'gone'}">
+      <img src="/api/admin/qr/${encodeURIComponent(p.code)}.svg" alt="QR for ${escapeHtml(p.label)}">
+      <div class="body">
+        <div class="code">${escapeHtml(p.code)}</div>
+        <div class="queue">${escapeHtml(p.printerName)}</div>
+        <div class="queue">${escapeHtml(p.url)}</div>
+        <div style="margin:6px 0">
+          <span class="pill ${p.installed ? '' : 'bad'}">${escapeHtml(p.status)}</span>
+        </div>
+        <label>
+          <span class="queue">Label shown after scanning</span>
+          <input type="text" value="${escapeHtml(p.label)}" data-label="${escapeHtml(p.code)}"
+                 placeholder="e.g. 2F - Finance, by the kitchen" maxlength="256">
+        </label>
+        <div class="actions">
+          <button class="primary" data-save="${escapeHtml(p.code)}">Save label</button>
+          <!-- Single sticker, for replacing one damaged label without reprinting
+               the whole sheet. Opens the print dialog directly. -->
+          <a class="ghost" style="text-decoration:none;display:inline-block"
+             href="/stickers.html?code=${encodeURIComponent(p.code)}" target="_blank"
+             rel="noopener">Print sticker</a>
+          <button class="ghost"   data-regen="${escapeHtml(p.code)}">New code</button>
+          ${p.installed ? '' : `<button class="danger" data-remove="${escapeHtml(p.code)}">Remove</button>`}
+        </div>
+      </div>
+    </div>`).join('');
+
+  el('list').querySelectorAll('[data-save]').forEach(b =>
+    b.addEventListener('click', () => saveLabel(b.dataset.save, b)));
+  el('list').querySelectorAll('[data-regen]').forEach(b =>
+    b.addEventListener('click', () => regenerate(b.dataset.regen, b)));
+  el('list').querySelectorAll('[data-remove]').forEach(b =>
+    b.addEventListener('click', () => remove(b.dataset.remove, b)));
+}
+
+async function saveLabel(code, button) {
+  const input = document.querySelector(`[data-label="${code}"]`);
+  const label = input ? input.value.trim() : '';
+  if (!label) { banner('A label is required.', 'error'); return; }
+
+  button.disabled = true;
+  try {
+    const response = await api(`/api/admin/printers/${encodeURIComponent(code)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label })
+    });
+    const result = await response.json().catch(() => ({}));
+    if (response.ok) banner(`Label saved for ${code}.`, 'ok');
+    else banner(result.error || `Could not save (${response.status}).`, 'error');
+  } catch { banner('Could not reach the print server.', 'error'); }
+  finally { button.disabled = false; }
+}
+
+async function regenerate(code, button) {
+  // Spelled out because it is destructive in the physical world: the sticker on
+  // the device stops working the instant this succeeds.
+  if (!confirm(
+      `Issue a new code for ${code}?\n\n`
+      + `The sticker currently on this printer will STOP WORKING immediately. `
+      + `You will need to print and stick a replacement before anyone can print there.`)) return;
+
+  button.disabled = true;
+  try {
+    const response = await api(`/api/admin/printers/${encodeURIComponent(code)}/regenerate`, { method: 'POST' });
+    const result = await response.json().catch(() => ({}));
+    if (response.ok) {
+      banner(`New code ${result.code} (was ${result.oldCode}). Print and replace the sticker now.`, 'ok');
+      await load();
+    } else {
+      banner(result.error || `Could not regenerate (${response.status}).`, 'error');
+    }
+  } catch { banner('Could not reach the print server.', 'error'); }
+  finally { button.disabled = false; }
+}
+
+async function remove(code, button) {
+  if (!confirm(`Remove ${code}?\n\nOnly do this for a printer that has been decommissioned. `
+             + `If the queue still exists on the server, a new code will be issued at next restart.`)) return;
+
+  button.disabled = true;
+  try {
+    const response = await api(`/api/admin/printers/${encodeURIComponent(code)}`, { method: 'DELETE' });
+    if (response.status === 204) { banner(`Removed ${code}.`, 'ok'); await load(); }
+    else {
+      const result = await response.json().catch(() => ({}));
+      banner(result.error || `Could not remove (${response.status}).`, 'error');
+    }
+  } catch { banner('Could not reach the print server.', 'error'); }
+  finally { button.disabled = false; }
+}
+
+load();
+</script>
+</body>
+</html>

@@ -1,0 +1,19 @@
+{
+  "name": "Print Anywhere",
+  "short_name": "Print",
+  "description": "Send your held print jobs to the printer you are standing next to.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#f5f6f7",
+  "theme_color": "#0b3d2e",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
