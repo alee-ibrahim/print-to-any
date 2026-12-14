@@ -275,9 +275,9 @@ function Invoke-IppOperation {
       .SYNOPSIS
         Sends one IPP operation and returns the parsed response.
       .PARAMETER Url
-        HTTP(S) endpoint, e.g. http://10.10.21.50:631/ipp/print
+        HTTP(S) endpoint, e.g. http://192.0.2.50:631/ipp/print
       .PARAMETER PrinterUri
-        Value for the printer-uri operation attribute, e.g. ipp://10.10.21.50:631/ipp/print
+        Value for the printer-uri operation attribute, e.g. ipp://192.0.2.50:631/ipp/print
         Defaults to $Url with the scheme swapped to ipp/ipps.
     #>
     [CmdletBinding()]

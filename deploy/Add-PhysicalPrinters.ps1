@@ -60,7 +60,7 @@
     # Discover what is actually on a subnet before writing the CSV. The IPP probe
     # reports each device's real name, location and supported formats.
     Import-Module ..\tools\IppClient.psm1
-    Get-IppPrinterAttributes -Url http://10.0.20.16:631/ipp/print
+    Get-IppPrinterAttributes -Url http://192.0.2.16:631/ipp/print
 
 .NOTES
     Needs an elevated session. Run on the print server.
