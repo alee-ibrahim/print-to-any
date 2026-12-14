@@ -92,7 +92,7 @@ Defects found in FollowMeFree that this design does not inherit:
 
 ## Spike results — 2026-07-30
 
-Run on `WS-0142` against `2F-FIN-BRO-L3551CDW` (10.0.20.16), the host-based
+Run on `WS-0142` against `2F-FIN-BRO-L3551CDW` (192.0.2.16), the host-based
 colour Brother that was the main risk to the whole design.
 
 **Established:**
